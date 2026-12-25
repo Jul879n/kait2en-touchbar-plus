@@ -214,6 +214,8 @@ struct LayerFade {
     direction: i32,
     /// Everything left of this column (esc) stays in place.
     clip_left: usize,
+    /// Everything from this column on (control strip) stays in place too.
+    clip_right: usize,
     /// A swipe switched the row: a firm click confirms it once the new row
     /// has settled.
     confirm: bool,
@@ -960,6 +962,7 @@ impl Runtime {
             next_ms: now,
             direction,
             clip_left,
+            clip_right: usize::MAX,
             confirm: false,
         });
     }
@@ -1181,7 +1184,7 @@ impl Runtime {
             &self.canvas.pixels,
             &mut self.blended,
             usize::from(self.canvas.width),
-            fade.clip_left,
+            (fade.clip_left, fade.clip_right),
             fade.direction,
             progress,
         );
@@ -3102,17 +3105,15 @@ impl Runtime {
                 Some(_) => self.blended.clone(),
                 None => self.canvas.pixels.clone(),
             };
-            let clip_left = if self.physical_escape {
-                0
-            } else {
-                self.layout.buttons.first().map_or(0, |button| usize::from(button.right) + 1)
-            };
+            // Workspaces and the control strip do not change with the app.
+            let (clip_left, clip_right) = (usize::from(self.layout.zone.0), usize::from(self.layout.zone.1));
             self.layer_fade = Some(LayerFade {
                 from,
                 start_ms: now,
                 next_ms: now,
                 direction: 1,
                 clip_left,
+                clip_right,
                 confirm: false,
             });
             return self.present_keys();
@@ -3821,6 +3822,7 @@ impl Runtime {
             next_ms: now,
             direction,
             clip_left,
+            clip_right: usize::MAX,
             confirm: false,
         });
         self.state.set_mode(mode);
@@ -4066,7 +4068,7 @@ fn compose_slide(
     to: &[u32],
     out: &mut [u32],
     width: usize,
-    clip_left: usize,
+    (clip_left, clip_right): (usize, usize),
     direction: i32,
     progress: f32,
 ) {
@@ -4077,7 +4079,7 @@ fn compose_slide(
     let old_opacity = 1.0 - smooth((progress / 0.68).clamp(0.0, 1.0));
     let new_opacity = smooth(((progress - 0.24) / 0.76).clamp(0.0, 1.0));
     let sample = |frame: &[u32], row: usize, x: isize| -> u32 {
-        if x < clip_left as isize || x >= width as isize {
+        if x < clip_left as isize || x >= width.min(clip_right) as isize {
             0
         } else {
             frame[row + x as usize]
@@ -4086,7 +4088,7 @@ fn compose_slide(
     for (row_index, out_row) in out.chunks_mut(width).enumerate() {
         let row = row_index * width;
         for (x, pixel) in out_row.iter_mut().enumerate() {
-            if x < clip_left {
+            if x < clip_left || x >= clip_right {
                 *pixel = to[row + x];
                 continue;
             }
@@ -4692,6 +4694,15 @@ fn system_dimmer_active() -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn slide_leaves_columns_outside_the_zone_alone() {
+        let (from, to) = (vec![0x00ff_0000; 100], vec![0x0000_ff00; 100]);
+        let mut out = vec![0; 100];
+        super::compose_slide(&from, &to, &mut out, 100, (20, 80), 1, 0.5);
+        assert!(out[..20].iter().chain(&out[80..]).all(|&pixel| pixel == 0x0000_ff00));
+        assert!(out[20..80].iter().any(|&pixel| pixel != 0x0000_ff00));
+    }
+
+    #[test]
     fn strip_markup_keeps_loose_less_than() {
         assert_eq!(super::strip_markup("a < b"), "a < b");
         assert_eq!(super::strip_markup("<b>x</b> &amp;lt;"), "x &lt;");
@@ -4773,13 +4784,13 @@ mod tests {
         let mut out = vec![0; width];
         // Halfway through a forward switch, the rows have moved apart and
         // each is independently fading through black.
-        compose_slide(&from, &to, &mut out, width, 10, 1, 0.5);
+        compose_slide(&from, &to, &mut out, width, (10, usize::MAX), 1, 0.5);
         assert_eq!(out[55], 0x002c_2c2c);
         assert_eq!(out[245], 0x0045_4545);
         assert_eq!(out[150], 0);
         assert_eq!(out[5], 0x0022_2222, "esc is never moved or blended");
         // At the end only the new row remains, in place.
-        compose_slide(&from, &to, &mut out, width, 10, 1, 1.0);
+        compose_slide(&from, &to, &mut out, width, (10, usize::MAX), 1, 1.0);
         assert_eq!(out[150], 0x00ff_ffff);
         assert_eq!(out[100], 0);
     }
