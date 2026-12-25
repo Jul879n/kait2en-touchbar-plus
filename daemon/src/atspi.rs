@@ -7,10 +7,10 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
+    thread::{self, Thread},
     time::{Duration, Instant},
 };
 
@@ -26,7 +26,10 @@ const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const ACTION: &str = "org.a11y.atspi.Action";
 /// `StateType::Active` of AT-SPI.
 const STATE_ACTIVE: u32 = 1;
-const POLL: Duration = Duration::from_millis(400);
+/// Walk period without a focus or title change: dialogs inside a window raise neither.
+const BACKUP_POLL: Duration = Duration::from_secs(2);
+/// Terminals animate their title: changes never walk more often than this.
+const MIN_GAP: Duration = Duration::from_secs(1);
 const CALL_TIMEOUT: Duration = Duration::from_millis(300);
 /// How deep below a window an alert may sit, and below an alert its buttons.
 const ALERT_DEPTH: usize = 3;
@@ -51,24 +54,42 @@ pub struct Dialog {
     pub buttons: Vec<DialogButton>,
 }
 
+static WALKER: OnceLock<Thread> = OnceLock::new();
+static POKED: AtomicBool = AtomicBool::new(false);
+
+/// Asks for a walk now: the focus or the title changed.
+pub fn poke() {
+    POKED.store(true, Ordering::Relaxed);
+    if let Some(walker) = WALKER.get() {
+        walker.unpark();
+    }
+}
+
 /// Polls the focused window for a dialog while `enabled` is set and reports
 /// every change.
 pub fn watch(bus: Bus, enabled: Arc<AtomicBool>) -> Result<()> {
-    thread::Builder::new()
+    let handle = thread::Builder::new()
         .name("atspi-dialogs".to_owned())
         .spawn(move || {
             let mut connection: Option<Connection> = None;
             let mut reported = false;
             let mut last: Option<Dialog> = None;
             let mut errors = 0;
-            let mut walked = Duration::ZERO;
+            let mut walked_at = Instant::now();
             loop {
-                // A fixed period: the walk's own time counts toward it.
-                thread::sleep(POLL.saturating_sub(walked).max(Duration::from_millis(100)));
-                walked = Duration::ZERO;
+                // Nothing to walk while the bar is dark; `poke` wakes it.
                 if !enabled.load(Ordering::Relaxed) {
+                    thread::park();
                     continue;
                 }
+                let since = walked_at.elapsed();
+                if !POKED.load(Ordering::Relaxed) && since < BACKUP_POLL {
+                    thread::park_timeout(BACKUP_POLL - since);
+                    continue;
+                }
+                thread::sleep(MIN_GAP.saturating_sub(since));
+                POKED.store(false, Ordering::Relaxed);
+                walked_at = Instant::now();
                 let started = Instant::now();
                 if connection.is_none() {
                     match connect() {
@@ -85,7 +106,6 @@ pub fn watch(bus: Bus, enabled: Arc<AtomicBool>) -> Result<()> {
                 let Some(open) = connection.as_ref() else { continue };
                 // A failed walk is not "no dialog": keep what the bar shows.
                 let result = find_dialog(open, started);
-                walked = started.elapsed();
                 match result {
                     Ok(found) => {
                         errors = 0;
@@ -104,6 +124,7 @@ pub fn watch(bus: Bus, enabled: Arc<AtomicBool>) -> Result<()> {
                 }
             }
         })?;
+    let _ = WALKER.set(handle.thread().clone());
     Ok(())
 }
 
@@ -141,8 +162,10 @@ pub fn press(button: &DialogButton) {
                 .map(|_| ())
                 .map_err(Into::into)
         });
-        if let Err(error) = result {
-            eprintln!("kait2en-touchbar-plus: press dialog button: {error:#}");
+        match result {
+            // The dialog is closing: look again instead of waiting for the backup walk.
+            Ok(()) => poke(),
+            Err(error) => eprintln!("kait2en-touchbar-plus: press dialog button: {error:#}"),
         }
     });
 }

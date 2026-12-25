@@ -80,13 +80,18 @@ The panel itself only has two brightness steps. The key glyphs are therefore
 dimmed in software to follow the keyboard backlight when
 `follow_keyboard_backlight = true` (default `false`), so the bar and the keys
 look alike. A readable minimum remains while the keyboard backlight is off.
+With `follow_display_brightness = true` (default `false`) the lit bar uses its
+low step while the display is at 50 % or less, and `active_brightness` above.
+The display level comes from Mutter on GNOME and from the backlight elsewhere
+(Hyprland, Serpantinum), and is read whenever the bar lights up.
 
 Keyboard, trackpad and Touch Bar activity show the escape key and restore the
 keyboard backlight to its most recently selected level. After 30 seconds
 without activity, the daemon reads and remembers the current user level, then
 turns off both backlights. Input is handled through libinput events. The daemon
 does not poll while idle. The escape key and keyboard backlight fade over 700 ms.
-Set `activity_backlight = false` to turn this
+While the system service `t2-kbd-backlight` is active (checked at start), the
+keyboard light is left to it. Set `activity_backlight = false` to turn this
 behavior off, or change `activity_timeout_ms` (5,000–300,000 ms) to adjust the
 idle period.
 

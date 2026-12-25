@@ -5,7 +5,9 @@
 #   brightness keyboard_light playback volume key screenshot
 #   toggle(what = dnd|night_light|caffeine|wifi|bluetooth) now_playing clock
 #   weather battery cpu memory temperature fan network next_event pomodoro
-#   emoji windows spacer hilda
+#   emoji windows apps workspaces spacer hilda
+#   workspaces: una celda por escritorio (1 a 10), con el activo destacado; solo en Hyprland.
+#   Siempre se dibuja en el extremo izquierdo, aunque figure en el strip.
 #   hilda: los ojos de Hilda (parpadean, siguen el cursor y se duermen); span mínimo 2, recomendado 4 (desde ~3,3 columnas usa el cuadro ancho).
 # Cada ítem puede llevar col (1 a 24) y span (ancho en columnas, 1 a 24): la barra es una
 # cuadrícula de 24 columnas. Sin col, sigue al ítem anterior; sin span, usa su ancho natural.
@@ -16,11 +18,12 @@
 # col y span solo valen con layout.toml de 24 columnas: no hay migración desde 12 columnas
 # (un span pensado para 12 se lee ahora como 24, la mitad de ancho).
 # now_playing muestra más botones según su span: 10 pausa, 14 anterior/siguiente, 18 aleatorio/repetir.
-# key: label ASCII 1-12 caracteres y/o icon (Lucide), más send = "ctrl+r" o run = "cmd";
+# key: label ASCII 1-12 caracteres y/o icon (Lucide, o "nombre.svg" de
+#   ~/.config/kait2en-touchbar-plus/icons/), más send = "ctrl+r" o run = "cmd";
 #   o app = "org.gnome.Nautilus.desktop" (lanza la app con gtk-launch; no admite send ni run).
 
 # Zona fija a la derecha, en todo perfil.
-strip = [ { type = "weather" }, { type = "clock" }, { type = "battery" } ]
+strip = [ { type = "clock" }, { type = "battery" }, { type = "workspaces" } ]
 
 # Zona de app cuando ningún perfil coincide.
 default = [ { type = "controls" }, { type = "playback" }, { type = "now_playing" } ]
@@ -38,7 +41,7 @@ items = [ { type = "key", icon = "arrow-left", send = "alt+left" }, { type = "ke
 [[profile]]
 name = "Archivos"
 apps = ["org.gnome.Nautilus.desktop"]
-items = [ { type = "key", icon = "arrow-left", send = "alt+left" }, { type = "key", icon = "arrow-right", send = "alt+right" }, { type = "key", icon = "arrow-up", send = "alt+up" }, { type = "key", icon = "folder-plus", send = "ctrl+shift+n" }, { type = "key", icon = "search", send = "ctrl+f" }, { type = "playback" }, { type = "controls" } ]
+items = [ { type = "key", icon = "arrow-left", send = "alt+left", span = 1 }, { type = "key", icon = "arrow-right", send = "alt+right", span = 1 }, { type = "key", icon = "arrow-up", send = "alt+up" }, { type = "key", icon = "folder-plus", send = "ctrl+shift+n" }, { type = "key", icon = "search", send = "ctrl+f" }, { type = "playback" }, { type = "controls" } ]
 
 [[profile]]
 name = "Terminal"

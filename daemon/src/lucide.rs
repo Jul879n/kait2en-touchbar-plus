@@ -9,6 +9,13 @@ use tiny_skia::PathBuilder;
 use crate::renderer::Shape;
 
 pub static ICONS: &[(&str, &str)] = &[
+    ("save", include_str!("../icons/lucide/save.svg")),
+    ("undo-2", include_str!("../icons/lucide/undo-2.svg")),
+    ("redo-2", include_str!("../icons/lucide/redo-2.svg")),
+    ("command", include_str!("../icons/lucide/command.svg")),
+    ("maximize", include_str!("../icons/lucide/maximize.svg")),
+    ("zoom-in", include_str!("../icons/lucide/zoom-in.svg")),
+    ("zoom-out", include_str!("../icons/lucide/zoom-out.svg")),
     ("printer", include_str!("../icons/lucide/printer.svg")),
     ("text-cursor-input", include_str!("../icons/lucide/text-cursor-input.svg")),
     ("delete", include_str!("../icons/lucide/delete.svg")),
@@ -64,6 +71,9 @@ pub static ICONS: &[(&str, &str)] = &[
     ("plus", include_str!("../icons/lucide/plus.svg")),
     ("minus", include_str!("../icons/lucide/minus.svg")),
     ("rotate-cw", include_str!("../icons/lucide/rotate-cw.svg")),
+    ("reply", include_str!("../icons/lucide/reply.svg")),
+    ("reply-all", include_str!("../icons/lucide/reply-all.svg")),
+    ("send", include_str!("../icons/lucide/send.svg")),
     ("search", include_str!("../icons/lucide/search.svg")),
     ("smile", include_str!("../icons/lucide/smile.svg")),
     ("repeat", include_str!("../icons/lucide/repeat.svg")),

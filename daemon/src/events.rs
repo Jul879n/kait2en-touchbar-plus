@@ -24,6 +24,8 @@ pub enum Ext {
     Battery(u8, bool),
     Weather(crate::widgets::Weather),
     Toggles([bool; 5]),
+    /// Existing Hyprland workspaces (bit 0 is workspace 1) and the active one.
+    Workspaces(u16, u8),
     /// Focused app id from the shell extension; empty without a window.
     Focus(String),
     Notification {

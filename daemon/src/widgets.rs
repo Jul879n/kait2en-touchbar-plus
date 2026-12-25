@@ -55,7 +55,7 @@ pub struct NowPlayingView {
     pub line: String,
     pub fraction: f32,
     /// Heights in px of the visualizer bars.
-    pub bars: Option<[u8; 5]>,
+    pub bars: Option<[u8; 9]>,
 }
 
 /// Icon name (Lucide) and ASCII text of a widget.

@@ -81,6 +81,16 @@ pub fn set_brightness(brightness: u32) -> Result<()> {
     Ok(())
 }
 
+/// One tap of the keyboard light keys: a tenth of the range, up or down.
+pub fn stepped(current: u32, max: u32, up: bool) -> u32 {
+    let step = (max / 10).max(1);
+    if up {
+        current.saturating_add(step).min(max)
+    } else {
+        current.saturating_sub(step)
+    }
+}
+
 fn led() -> Option<PathBuf> {
     fs::read_dir("/sys/class/leds")
         .ok()?

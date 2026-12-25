@@ -5,9 +5,9 @@
 > Licencia GPL-3.0-or-later; los íconos son de [Lucide](https://lucide.dev) (ISC, ver `daemon/icons/lucide/LICENSE`).
 
 Fork del daemon `t2-touchbar` de KaiT2en (`daemon/`), una extensión de GNOME Shell (`extension/`) y la app
-«Touch Bar Plus» (`app/`). El checkout de `/usr/local/src/KaiT2en-Fedora` no se toca.
+«Touch Bar Plus» (`app/`). Funciona en GNOME y en Hyprland con DankMaterialShell (DMS). El checkout de `/usr/local/src/KaiT2en-Fedora` no se toca.
 
-- Requisitos: KaiT2en ya instalado (`/usr/local/src/KaiT2en-Fedora`: unidad, grupo, udev, `/usr/local/bin/kait2en-touchbar`), `cargo`, `libinput-devel`, `python3-pyqt6`, ImageMagick (`magick`), `gtk-launch` y `notify-send`. `install.sh` comprueba los primeros y avisa de los demás.
+- Requisitos: KaiT2en ya instalado (`/usr/local/src/KaiT2en-Fedora`: unidad, grupo, udev, `/usr/local/bin/kait2en-touchbar`), `cargo`, `libinput-devel`, `python3-pyqt6`, ImageMagick (`magick`), `gtk-launch` y `notify-send` (en Hyprland, además `wl-copy` y `dms`). `install.sh` comprueba los primeros y avisa de los demás.
 - Instalar: `./install.sh` (sin sudo). Quitar: `./uninstall.sh`. Respaldo previo: `./restore.sh backup/<fecha>`.
 - Configuración: `~/.config/kait2en-touchbar-plus/{config,layout,keys}.toml`, o la app «Touch Bar Plus».
 - Validar sin reiniciar: `~/.local/bin/kait2en-touchbar-plus --check-config`.
@@ -21,6 +21,43 @@ Fork del daemon `t2-touchbar` de KaiT2en (`daemon/`), una extensión de GNOME Sh
 | ![Widgets](docs/capturas/widgets.png) | ![Touch ID](docs/capturas/touchid.png) |
 
 ![Teclas](docs/capturas/teclas.png)
+
+## Hyprland y DMS
+
+Se usa Hyprland cuando existe `HYPRLAND_INSTANCE_SIGNATURE`; si no, el camino de GNOME. En Hyprland:
+
+- Perfiles por app, lista de apps y de ventanas salen del socket de Hyprland, sin la extensión (`install.sh` no la instala).
+- No molestar, Luz nocturna y Cafeína usan `dms ipc`; reloj, clima, batería y monitores del sistema abren los paneles de DMS.
+- Las sugerencias de escritura siguen siendo solo de GNOME.
+
+## Escritorios
+
+El ítem `workspaces` (en la app, «Escritorios»; siempre en el extremo izquierdo) dibuja una celda por cada escritorio existente, del 1 al 10, con el
+activo destacado; tocar una cambia a él. Solo en Hyprland: en GNOME no se dibuja.
+
+## Barra automática
+
+Con `auto_profiles = true` (por defecto; en la app, «Barra automática») la fila cambia según las categorías del
+`.desktop` de la app enfocada: navegador, terminal, administrador de archivos, editor o IDE, video, y oficina,
+gráficos o visor. Suma hasta dos acciones del `.desktop` y deja siempre la reproducción y los controles.
+Un perfil de `layout.toml` tiene prioridad sobre la fila automática, y esta sobre la predeterminada.
+
+## Temas
+
+`theme` en `config.toml` (o en la app, «Apariencia» → «Tema»):
+
+- `dms` (por defecto): colores de DMS, leídos de `~/.config/gtk-4.0/dank-colors.css`; sin ese archivo se ve como `classic`.
+- `macos`: teclas grises sin contorno e íconos blancos; el color marca solo lo activo.
+- `vivid`: íconos a color con fondo tintado, transición entre filas y visualizador de 9 barras.
+- `classic`: el aspecto anterior.
+
+Las teclas F siguen usando `key_style`.
+
+## Íconos SVG propios
+
+Deje el SVG en `~/.config/kait2en-touchbar-plus/icons/` y úselo en `layout.toml` o `keys.toml` con
+`icon = "nombre.svg"` (solo el nombre del archivo, sin rutas). Se tiñe con el color de ícono del tema según su
+transparencia y requiere `magick`. Si falta o no se puede leer, se muestra `label` o el comienzo del nombre.
 
 ## Actualizar cuando KaiT2en cambie
 
@@ -59,7 +96,7 @@ pensado para 12 ahora ocupa la mitad. Un perfil con `items` vacío deja su zona 
 
 ## Botón de apps
 
-El item `apps` abre una fila con las apps abiertas; tocar una enfoca su última ventana. Requiere la extensión de GNOME.
+El item `apps` abre una fila con las apps abiertas; tocar una enfoca su última ventana. En GNOME requiere la extensión.
 
 ## Diálogos de apps
 
@@ -102,3 +139,11 @@ hilda-ojos, reducidos a 60 px de alto, y van incrustados en el binario.
 
 - `InsertText` pega el texto y por eso pisa el portapapeles.
 - `SelectSuggestion` usa el índice de la página visible.
+
+## Tipos detectados y volcado
+
+Con la barra automática, cada app sin perfil propio recibe los botones de su tipo. «Tipos detectados» (pestaña Barra) los
+muestra y permite crear un perfil a partir de ellos; `kait2en-touchbar-plus --list-app-types` entrega la misma lista.
+
+Para ver exactamente lo que muestra la barra: `systemctl --user kill --kill-whom=main -s USR1 kait2en-touchbar` escribe
+`$XDG_RUNTIME_DIR/kait2en-touchbar-plus.png`. Sin `--kill-whom=main` la señal mata las apps lanzadas desde la barra.

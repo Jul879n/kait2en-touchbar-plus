@@ -14,6 +14,40 @@ Item {
     readonly property var st: app.st
     readonly property int gap: 8
     readonly property bool fullColor: app.get(st.config, "icon_color", "mono") === "full"
+    readonly property string theme: app.get(st.config, "theme", "dms")
+    readonly property var look: Theme.look(theme, app.meta.dms)
+    property string query: ""
+    readonly property bool emptyZone: !grid.cells.some((c) => c.list === "zone")
+
+    function plain(text) { return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase() }
+    // The palette by category, filtered by the search text.
+    function paletteGroups(filter) {
+        var types = app.meta.types, toggles = app.meta.toggles, k
+        var groups = [
+            ["Controles", ["controls", "brightness", "keyboard_light", "volume", "screenshot"]],
+            ["Multimedia", ["playback", "now_playing"]],
+            ["Información", ["clock", "weather", "battery", "cpu", "memory", "temperature", "fan", "network", "next_event", "pomodoro"]],
+            ["Interruptores", []],
+            ["Apps y escritorios", ["workspaces", "apps", "windows", "emoji"]],
+            ["Diseño", ["spacer", "hilda"]]
+        ]
+        var wanted = plain(filter.trim()), out = []
+        for (var g = 0; g < groups.length; g++) {
+            var name = app.tt(groups[g][0]), entries = []
+            for (var i = 0; i < groups[g][1].length; i++) {
+                k = groups[g][1][i]
+                if (!types[k]) continue
+                entries.push({ item: k === "spacer" ? { type: k, span: 1 } : { type: k }, text: types[k],
+                               icon: k === "spacer" ? "move-horizontal" : (Theme.chipIcons[k] || "") })
+            }
+            if (groups[g][0] === "Interruptores")
+                for (k in toggles)
+                    entries.push({ item: { type: "toggle", what: k }, text: toggles[k], icon: Theme.toggleIcons[k] || "" })
+            entries = entries.filter((e) => plain(e.text + " " + name).indexOf(wanted) >= 0)
+            if (entries.length) out.push({ title: name, entries: entries })
+        }
+        return out
+    }
 
     function arr(list) {
         app.rev
@@ -28,6 +62,8 @@ Item {
     }
 
     function spanOf(item) { return Theme.colsOf(item) }
+    // Workspaces open the row wherever they are listed, so their column means nothing.
+    function isLead(item) { return item.type === "workspaces" }
 
     // Where each item of a list sits, like the daemon: the item's column, else right after the previous one.
     function placeList(items, first) {
@@ -40,17 +76,42 @@ Item {
         }
         return { places: places, end: cursor }
     }
+    // Like the daemon: workspaces open the row, their strip stays flush right
+    // and they give up cells before the grid grows past its columns.
     function layoutAll() {
+        var want = 0, all = arr("zone").concat(arr("strip"))
+        for (var i = 0; i < all.length; i++) if (isLead(all[i])) want += spanOf(all[i])
+        var g = layoutWith(want)
+        while (g.columns > Theme.gridCols && g.lead > 1) g = layoutWith(g.lead - 1)
+        return g
+    }
+    function layoutWith(lead) {
         var z = arr("zone"), s = arr("strip"), total = 0, i
-        for (i = 0; i < s.length; i++) total += spanOf(s[i])
-        var zp = placeList(z, 0)
+        var rest = s.filter(it => !isLead(it))
+        for (i = 0; i < rest.length; i++) total += spanOf(rest[i])
+        var zp = placeList(z.filter(it => !isLead(it)), lead)
         var fixed = st.layout.strip_col ? st.layout.strip_col - 1 : -1
-        var sp = placeList(s, Math.max(fixed >= 0 ? fixed : Theme.gridCols - total, zp.end))
-        var divider = fixed >= 0 ? Math.max(fixed, zp.end) : (s.length ? sp.places[0].col : Math.max(Theme.gridCols, zp.end))
+        var sp = placeList(rest, Math.max(fixed >= 0 ? fixed : Theme.gridCols - total, zp.end))
+        var shift = rest.length && rest.length < s.length ? Math.max(0, Math.max(Theme.gridCols, zp.end, sp.end) - sp.end) : 0
+        sp.places.forEach(p => p.col += shift)
+        sp.end += shift
+        if (fixed >= 0) fixed += shift
+        var divider = fixed >= 0 ? Math.max(fixed, zp.end) : (rest.length ? sp.places[0].col : Math.max(Theme.gridCols, zp.end))
+        var leadAt = 0
+        var placed = (list, items, places) => {
+            var next = 0
+            return items.map(it => {
+                if (!isLead(it)) return places[next++]
+                var at = { col: leadAt, span: Math.min(spanOf(it), lead - leadAt) }
+                leadAt += at.span
+                return at
+            })
+        }
+        var zAt = placed("zone", z, zp.places), sAt = placed("strip", s, sp.places)
         var cells = []
-        for (i = 0; i < z.length; i++) cells.push({ item: z[i], list: "zone", index: i, col: zp.places[i].col, span: zp.places[i].span })
-        for (i = 0; i < s.length; i++) cells.push({ item: s[i], list: "strip", index: i, col: sp.places[i].col, span: sp.places[i].span })
-        return { cells: cells, columns: Math.max(Theme.gridCols, zp.end, sp.end), divider: divider, zoneEnd: zp.end, stripFixed: fixed >= 0 }
+        for (i = 0; i < z.length; i++) cells.push({ item: z[i], list: "zone", index: i, col: zAt[i].col, span: zAt[i].span })
+        for (i = 0; i < s.length; i++) cells.push({ item: s[i], list: "strip", index: i, col: sAt[i].col, span: sAt[i].span })
+        return { cells: cells, columns: Math.max(Theme.gridCols, zp.end, sp.end), divider: divider, zoneEnd: zp.end, stripFixed: fixed >= 0, lead: lead, shift: shift }
     }
     readonly property var grid: { app.rev; zone; return layoutAll() }
     readonly property int columns: grid.columns
@@ -76,9 +137,12 @@ Item {
             app.toast(app.tt("Se reacomodaron elementos para caber en 24 columnas."))
         }
         for (i = 0; i < g.cells.length; i++) {
+            if (isLead(g.cells[i].item)) continue
             g.cells[i].item.col = g.cells[i].col + 1
             g.cells[i].item.span = g.cells[i].span
         }
+        // The columns written above are the shifted ones: the strip start moves with them.
+        if (g.shift && st.layout.strip_col) st.layout.strip_col += g.shift
     }
     function sortLists() {
         var by = (a, b) => (a.col || 0) - (b.col || 0)
@@ -104,6 +168,28 @@ Item {
             if (d > 0 && fits(col + d, span, skip, list)) return col + d
         }
         return -1
+    }
+
+    function openProfile(index) { zone = index; sel = null; tabsRev++ }
+    // A profile with the keys of a kind of app, trimmed to the app zone: desktop actions go first.
+    function addProfile(name, apps, keys) {
+        var onStrip = st.layout.strip.map((i) => i.type)
+        var items = keys.concat([{ type: "playback" }, { type: "controls" }]).filter((i) => i.type === "key" || onStrip.indexOf(i.type) < 0)
+        var room = grid.divider - grid.lead, dropped = 0
+        var width = () => items.reduce((sum, i) => sum + spanOf(i), 0)
+        while (items.length > 1 && width() > room) {
+            var at = items.findIndex((i) => i.type === "playback")
+            for (var i = items.length - 1; i >= 0; i--) if (items[i].run) { at = i; break }
+            if (at < 0) at = items.length - 1
+            items.splice(at, 1)
+            dropped++
+        }
+        var taken = st.layout.profile.map((p) => p.name), unique = name
+        for (var n = 2; taken.indexOf(unique) >= 0; n++) unique = name + " " + n
+        st.layout.profile.push({ name: unique, apps: apps, items: items })
+        app.bump()
+        openProfile(st.layout.profile.length - 1)
+        app.toast(dropped ? app.tt("Se omitieron botones que no cabían: ") + dropped : app.tt("Perfil agregado."))
     }
 
     function selected() {
@@ -134,8 +220,8 @@ Item {
     function place(item, list, col, span, from) {
         materialize()
         if (from) arr(from.list).splice(from.index, 1)
-        item.col = col + 1
-        item.span = span
+        if (isLead(item)) delete item.col
+        else { item.col = col + 1; item.span = span }
         arr(list).push(item)
         sortLists()
         selectItem(item)
@@ -143,6 +229,14 @@ Item {
     }
 
     function addItem(item) {
+        if (isLead(item)) {  // needs no free columns where it is listed
+            var into = sel && sel.list === "strip" ? "strip" : "zone"
+            materialize()
+            arr(into).push(item)
+            selectItem(item)
+            app.bump()
+            return
+        }
         var span = Theme.colsOf(item), list = sel && sel.list === "strip" ? "strip" : "zone", r = region(list), col = -1
         for (var c = r.lo; c + span <= r.hi; c++) if (fits(c, span, null, list)) { col = c; break }
         if (col < 0) {
@@ -196,7 +290,7 @@ Item {
             if (profiles[i].items) removed += dropWhere(profiles[i].items, inZone)
         var strip = st.layout.strip
         for (i = strip.length - 1; i >= 0; i--)
-            if (strip[i].col - 1 < col) { strip.splice(i, 1); removed++ }
+            if (!isLead(strip[i]) && strip[i].col - 1 < col) { strip.splice(i, 1); removed++ }
         if (col >= Theme.gridCols) delete st.layout.strip_col
         else st.layout.strip_col = col + 1
         sel = null
@@ -350,6 +444,7 @@ Item {
                     Repeater {
                         model: page.columns
                         Rectangle {
+                            visible: !page.emptyZone || Dnd.active || index >= page.divider
                             x: page.colX(index)
                             width: page.colW
                             height: 40
@@ -358,6 +453,23 @@ Item {
                             border.width: 1
                             border.color: "#15181f"
                         }
+                    }
+                    Text {
+                        visible: page.emptyZone && !Dnd.active && page.divider > page.grid.lead
+                        x: page.colX(page.grid.lead)
+                        width: page.colX(page.divider) - x - page.gap
+                        y: -4
+                        height: 48
+                        verticalAlignment: Text.AlignVCenter
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
+                        fontSizeMode: Text.Fit
+                        minimumPixelSize: 10
+                        color: Theme.mu
+                        font.pixelSize: 12
+                        text: app.tt(page.zone !== "default" ? "Perfil vacío: la zona de app queda en blanco. Arrastre ítems aquí."
+                                     : app.get(st.config, "auto_profiles", true) ? "Automática: cambia según la app. Aquí van ítems para apps sin fila propia."
+                                     : "Vacía: arrastre aquí ítems de la paleta.")
                     }
                     Repeater {
                         // One delegate per cell, kept alive while the grid changes, so a resize drag is not cut short.
@@ -368,16 +480,18 @@ Item {
                             width: cell.span * page.colW + (cell.span - 1) * page.gap
                             height: 40
                             app: page.app
+                            cols: cell.span
                             item: cell.item
                             label: page.labelOf(cell.item)
                             strip: cell.list === "strip"
                             fullColor: page.fullColor
+                            look: page.look
                             selected: page.sel !== null && page.sel.list === cell.list && page.sel.index === cell.index
                             ghost: Dnd.active && Dnd.payload && Dnd.payload.from
                                    && Dnd.payload.from.list === cell.list && Dnd.payload.from.index === cell.index
                             onPressedItem: page.select(cell.list, cell.index)
                             onDragStarted: (x, y) => {
-                                Dnd.begin(label, iconName, Theme.tint(iconName, page.fullColor),
+                                Dnd.begin(label, iconName, Theme.iconTint(page.look, iconName, page.fullColor),
                                           { from: { list: cell.list, index: cell.index }, grabX: grabX })
                                 Dnd.move(x, y)
                             }
@@ -389,8 +503,13 @@ Item {
                     Rectangle {
                         x: page.colX(page.divider) - page.gap / 2 - width / 2
                         y: -6; width: 6; height: 52; radius: 3
-                        color: dividerArea.containsMouse || dividerArea.pressed ? Theme.ac : Theme.line2
+                        color: dividerArea.containsMouse || dividerArea.pressed || activeFocus ? Theme.ac : Theme.line2
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.Slider
                         Accessible.name: app.tt("Divisor entre zona de app y strip")
+                        Keys.onLeftPressed: page.setStripStart(page.divider - 1)
+                        Keys.onRightPressed: page.setStripStart(page.divider + 1)
+                        Rectangle { anchors.fill: parent; anchors.margins: -3; radius: 6; color: "transparent"; border.width: 2; border.color: Theme.ac; visible: parent.activeFocus }
                         MouseArea {
                             id: dividerArea
                             anchors.fill: parent; anchors.margins: -2
@@ -438,6 +557,7 @@ Item {
                         app: page.app
                         item: ({ type: "controls" })
                         fullColor: page.fullColor
+                        look: page.look
                         label: ""
                         enabled: false
                     }
@@ -449,18 +569,18 @@ Item {
                             height: 40
                             spacing: 10
                             readonly property string icn: ({ "volume": "volume-2", "brightness": "sun", "keyboard": "keyboard" })[modelData] || "sliders-horizontal"
-                            Icon { anchors.verticalCenter: parent.verticalCenter; name: parent.icn; size: 22; tint: Theme.tint(parent.icn, page.fullColor) }
+                            Icon { anchors.verticalCenter: parent.verticalCenter; name: parent.icn; size: 22; tint: Theme.iconTint(page.look, parent.icn, page.fullColor) }
                             Row {
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 8
                                 Rectangle {
-                                    width: 40; height: 32; radius: 8; color: Theme.line
-                                    Text { anchors.centerIn: parent; text: "−"; color: Theme.glow; font.pixelSize: 18 }
+                                    width: 40; height: 32; radius: 8; color: page.look ? page.look.key : Theme.line
+                                    Text { anchors.centerIn: parent; text: "−"; color: page.look ? page.look.fg : Theme.glow; font.pixelSize: 18 }
                                 }
-                                Text { anchors.verticalCenter: parent.verticalCenter; text: "50%"; color: Theme.glow; font.pixelSize: 14 }
+                                Text { anchors.verticalCenter: parent.verticalCenter; text: "50%"; color: page.look ? page.look.fg : Theme.glow; font.pixelSize: 14 }
                                 Rectangle {
-                                    width: 40; height: 32; radius: 8; color: Theme.line
-                                    Text { anchors.centerIn: parent; text: "+"; color: Theme.glow; font.pixelSize: 18 }
+                                    width: 40; height: 32; radius: 8; color: page.look ? page.look.key : Theme.line
+                                    Text { anchors.centerIn: parent; text: "+"; color: page.look ? page.look.fg : Theme.glow; font.pixelSize: 18 }
                                 }
                             }
                         }
@@ -476,44 +596,58 @@ Item {
         anchors.bottom: parent.bottom
         width: parent.width
 
+        Column {
+            id: paletteHead
+            x: 24
+            y: 18
+            width: inspector.x - 48
+            spacing: 10
+            Heading { text: app.tt("Paleta") }
+            Input {
+                width: Math.min(parent.width, 360)
+                label: app.tt("Buscar en la paleta")
+                placeholder: label
+                onEdited: (v) => page.query = v
+            }
+        }
+
         Scroll {
             id: paletteScroll
             anchors.left: parent.left
             anchors.right: inspector.left
-            anchors.top: parent.top
+            anchors.top: paletteHead.bottom
+            anchors.topMargin: 10
             anchors.bottom: parent.bottom
             Column {
                 x: 24
-                y: 18
                 width: paletteScroll.width - 48
                 spacing: 12
+                topPadding: 4
                 bottomPadding: 18
-                Heading { text: app.tt("Paleta") }
-                Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.mu; font.pixelSize: 13; text: app.tt("Arrastre a la barra: a la izquierda del divisor va a la zona de app; a la derecha, al strip fijo. Con un clic se agrega a la zona de app, o al strip si tiene un ítem del strip seleccionado.") }
-                Flow {
-                    width: parent.width
-                    spacing: 8
-                    Repeater {
-                        model: {
-                            var out = [], types = app.meta.types, toggles = app.meta.toggles, k
-                            for (k in types) {
-                                if (["key", "toggle", "spacer", "now_playing"].indexOf(k) >= 0) continue
-                                out.push({ item: { type: k }, text: types[k], icon: Theme.chipIcons[k] || "" })
+                Text { visible: page.query === ""; width: parent.width; wrapMode: Text.WordWrap; color: Theme.mu; font.pixelSize: 13; text: app.tt("Arrastre a la barra: a la izquierda del divisor va a la zona de app; a la derecha, al strip fijo. Con un clic se agrega a la zona de app, o al strip si tiene un ítem del strip seleccionado.") }
+                Text { visible: groupList.count === 0; color: Theme.mu; font.pixelSize: 13; text: app.tt("Sin resultados.") }
+                Repeater {
+                    id: groupList
+                    model: page.paletteGroups(page.query)
+                    Column {
+                        width: parent.width
+                        spacing: 8
+                        Heading { text: modelData.title }
+                        Flow {
+                            width: parent.width
+                            spacing: 8
+                            Repeater {
+                                model: modelData.entries
+                                Pill {
+                                    icon: modelData.icon
+                                    text: modelData.text
+                                    tint: Theme.tint(modelData.icon, page.fullColor)
+                                    onActivated: page.addItem(JSON.parse(JSON.stringify(modelData.item)))
+                                    onDragStarted: (x, y) => { Dnd.begin(text, icon, tint, { from: null, item: modelData.item, grabX: (Theme.colsOf(modelData.item) * (page.colW + page.gap) - page.gap) / 2 }); Dnd.move(x, y) }
+                                    onDragMoved: (x, y) => Dnd.move(x, y)
+                                    onDragEnded: (x, y) => Dnd.end(x, y)
+                                }
                             }
-                            out.push({ item: { type: "now_playing" }, text: types.now_playing, icon: "play" })
-                            out.push({ item: { type: "spacer", span: 1 }, text: types.spacer, icon: "move-horizontal" })
-                            for (k in toggles)
-                                out.push({ item: { type: "toggle", what: k }, text: toggles[k], icon: Theme.toggleIcons[k] || "" })
-                            return out
-                        }
-                        Pill {
-                            icon: modelData.icon
-                            text: modelData.text
-                            tint: Theme.tint(modelData.icon, page.fullColor)
-                            onActivated: page.addItem(JSON.parse(JSON.stringify(modelData.item)))
-                            onDragStarted: (x, y) => { Dnd.begin(text, icon, tint, { from: null, item: modelData.item, grabX: (Theme.colsOf(modelData.item) * (page.colW + page.gap) - page.gap) / 2 }); Dnd.move(x, y) }
-                            onDragMoved: (x, y) => Dnd.move(x, y)
-                            onDragEnded: (x, y) => Dnd.end(x, y)
                         }
                     }
                 }
@@ -660,10 +794,41 @@ Item {
                     Rectangle { width: parent.width; height: 1; color: Theme.line }
                     Heading { text: app.tt("Apariencia") }
                     Row {
+                        visible: page.look === null // the other themes set their own icon colors
                         spacing: 6
                         Btn { kind: "tab"; text: app.tt("Monocromo"); checked: !page.fullColor; onClicked: { st.config.icon_color = "mono"; app.bump() } }
                         Btn { kind: "tab"; text: app.tt("Color completo"); checked: page.fullColor; onClicked: { st.config.icon_color = "full"; app.bump() } }
                     }
+                    Text { text: app.tt("Tema"); color: Theme.mu; font.pixelSize: 12 }
+                    Flow {
+                        width: parent.width
+                        spacing: 6
+                        Repeater {
+                            model: [["dms", "DMS"], ["macos", "macOS"], ["vivid", "Vívido"], ["classic", "Clásico"]]
+                            Btn {
+                                kind: "tab"
+                                text: app.tt(modelData[1])
+                                checked: app.get(st.config, "theme", "dms") === modelData[0]
+                                onClicked: { st.config.theme = modelData[0]; app.bump() }
+                            }
+                        }
+                    }
+                    Text {
+                        visible: page.theme === "dms" && page.look === null
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        color: Theme.mu
+                        font.pixelSize: 12
+                        text: app.tt("No se encontraron los colores de DMS: se ve como Clásico.")
+                    }
+                    SwitchRow {
+                        last: true
+                        title: app.tt("Barra automática")
+                        subtitle: app.tt("Cambia según la app enfocada; un perfil propio tiene prioridad.")
+                        checked: !!app.get(st.config, "auto_profiles", true)
+                        onToggled: (v) => { st.config.auto_profiles = v; app.bump() }
+                    }
+                    Btn { icon: "app-window"; text: app.tt("Tipos detectados"); onClicked: app.showTypes(page.addProfile, page.openProfile) }
 
                     Column {
                         visible: insp.profile !== null

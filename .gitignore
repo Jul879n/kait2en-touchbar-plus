@@ -2,3 +2,4 @@ daemon/target/
 __pycache__/
 backup/
 *.pyc
+.reposynapse-graph/

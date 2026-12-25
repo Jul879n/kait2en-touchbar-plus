@@ -29,6 +29,8 @@ pub struct Config {
     pub brightness_swipe_step_px: u32,
     pub mode_swipe_px: u32,
     pub follow_keyboard_backlight: bool,
+    /// Lit level follows the display brightness (Mutter on GNOME, the backlight elsewhere).
+    pub follow_display_brightness: bool,
     pub activity_backlight: bool,
     pub activity_timeout_ms: u64,
     pub show_track_changes: bool,
@@ -66,6 +68,10 @@ pub struct Config {
     pub touch_id_animation: String,
     /// Percent of the normal speed, 50..200.
     pub touch_id_speed: u32,
+    /// Build a row from the app's `.desktop` when layout.toml has no profile for it.
+    pub auto_profiles: bool,
+    /// `dms`, `macos`, `vivid` or `classic`.
+    pub theme: String,
 }
 
 impl Default for Config {
@@ -84,6 +90,7 @@ impl Default for Config {
             brightness_swipe_step_px: 40,
             mode_swipe_px: 160,
             follow_keyboard_backlight: false,
+            follow_display_brightness: false,
             activity_backlight: true,
             activity_timeout_ms: 30_000,
             show_track_changes: true,
@@ -112,6 +119,8 @@ impl Default for Config {
             touch_id_text_matched: String::new(),
             touch_id_animation: "completa".into(),
             touch_id_speed: 100,
+            auto_profiles: true,
+            theme: "dms".into(),
         }
     }
 }
@@ -201,6 +210,10 @@ impl Config {
             "icon_color must be mono or full"
         );
         anyhow::ensure!(
+            matches!(self.theme.as_str(), "dms" | "macos" | "vivid" | "classic"),
+            "theme must be dms, macos, vivid or classic"
+        );
+        anyhow::ensure!(
             matches!(self.key_style.as_str(), "A" | "B" | "C" | "D"),
             "key_style must be A, B, C or D"
         );
@@ -281,7 +294,7 @@ fn parse_color(value: &str) -> Option<u32> {
         .flatten()
 }
 
-fn config_home() -> PathBuf {
+pub(crate) fn config_home() -> PathBuf {
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| {

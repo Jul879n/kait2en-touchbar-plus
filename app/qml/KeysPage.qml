@@ -134,7 +134,7 @@ PageColumn {
             RowBase {
                 readonly property int at: index
                 last: index === app.st.keys.length - 1
-                title: modelData.label || "?"
+                title: modelData.label || modelData.icon || "?"
                 subtitle: (modelData.send ? app.tt("atajo") + " " + modelData.send : app.tt("ejecuta") + " " + (modelData.run || ""))
                 Btn {
                     icon: "x"

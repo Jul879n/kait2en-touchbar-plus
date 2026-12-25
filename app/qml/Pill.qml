@@ -48,6 +48,7 @@ Rectangle {
         id: area
         anchors.fill: parent
         hoverEnabled: true
+        preventStealing: true  // a drag to the bar must not scroll the palette instead
         cursorShape: Qt.PointingHandCursor
         property real px: 0
         property real py: 0

@@ -35,6 +35,11 @@ mode_swipe_px = 160
 # keyboard slider then leaves the Touch Bar brightness alone.
 follow_keyboard_backlight = false
 
+# Lit Touch Bar level follows the display brightness: low at 50 % or less,
+# active_brightness above. Read from Mutter on GNOME, from the backlight
+# elsewhere (Hyprland, Serpantinum). Applied whenever the bar lights up.
+follow_display_brightness = false
+
 # Show the escape key and restore the keyboard backlight on keyboard,
 # trackpad or Touch Bar activity. Both go dark after this idle period.
 activity_backlight = true
@@ -71,6 +76,12 @@ language = "auto"
 
 # Color de los íconos: mono (color de teclas) o full (un color por ícono y apps a color).
 icon_color = "mono"
+
+# Tema de la barra: dms (colores de DankMaterialShell), macos, vivid o classic.
+theme = "dms"
+
+# Cambiar la fila sola según la app enfocada. Un perfil de layout.toml manda.
+auto_profiles = true
 
 # Estilo de las teclas F, especiales y esc: A contorno, B tintado, C sólido, D neón.
 key_style = "A"

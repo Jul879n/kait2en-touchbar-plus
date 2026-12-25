@@ -33,6 +33,11 @@ impl Backlight {
         })
     }
 
+    /// The last level written.
+    pub fn current(&self) -> u32 {
+        self.current.unwrap_or(0)
+    }
+
     pub fn set(&mut self, value: u32) -> Result<()> {
         let value = value.min(self.maximum);
         if self.current == Some(value) {

@@ -18,10 +18,18 @@ Window {
     property int page: 0
     property bool ready: false
     readonly property bool modalOpen: iconPicker.open || appPicker.open || itemDialog.open
-        || profileDialog.open || restoreDialog.open || confirmDialog.open
+        || profileDialog.open || typesDialog.open || restoreDialog.open || confirmDialog.open
 
     function tt(text) { return backend.tr(text) }
     function bump() { rev++ }
+    // [existing ids, active]; empty outside Hyprland, which keeps the sample.
+    function setWorkspaces(found) {
+        if (!found || !found[0].length)
+            return
+        if (String(found[0]) !== String(Theme.workspaces))
+            Theme.workspaces = found[0]
+        Theme.activeWorkspace = found[1]
+    }
     function get(object, key, fallback) {
         rev
         return object && object[key] !== undefined ? object[key] : fallback
@@ -30,6 +38,7 @@ Window {
         var data = JSON.parse(json)
         st = data.state
         meta = data.meta
+        setWorkspaces(meta.workspaces)
         rev++
         ready = false
         ready = true
@@ -56,8 +65,17 @@ Window {
         confirmDialog.open = true
     }
     function newProfile() { profileDialog.show() }
+    function showTypes(create, openProfile) { typesDialog.show(create, openProfile) }
 
     Component.onCompleted: load(backend.load())
+
+    // The preview follows the workspaces while it is on screen.
+    Timer {
+        interval: 2000
+        repeat: true
+        running: root.ready && root.page === 0 && root.visibility !== Window.Hidden && root.visibility !== Window.Minimized
+        onTriggered: root.setWorkspaces(JSON.parse(backend.workspaces()))
+    }
 
     Shortcut { sequence: "Ctrl+S"; onActivated: root.save() }
 
@@ -78,7 +96,8 @@ Window {
             font.weight: Font.DemiBold
         }
         Row {
-            anchors.centerIn: parent
+            x: Math.min((parent.width - width) / 2, actions.x - width - 12)
+            anchors.verticalCenter: parent.verticalCenter
             spacing: 6
             Repeater {
                 model: ["Barra", "General", "Widgets", "Teclas", "Touch ID"]
@@ -91,11 +110,12 @@ Window {
             }
         }
         Row {
+            id: actions
             anchors.right: parent.right
             anchors.rightMargin: 18
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
-            Btn { icon: "rotate-cw"; text: root.tt("Restaurar"); onClicked: restoreDialog.open = true }
+            Btn { icon: "rotate-cw"; text: root.width < 1000 ? "" : root.tt("Restaurar"); Accessible.name: root.tt("Restaurar"); onClicked: restoreDialog.open = true }
             Btn { kind: "primary"; text: root.tt("Guardar y aplicar"); onClicked: root.save() }
         }
     }
@@ -124,6 +144,7 @@ Window {
     IconPicker { id: iconPicker; app: root }
     AppPicker { id: appPicker; app: root }
     ItemDialog { id: itemDialog; app: root }
+    TypesDialog { id: typesDialog; app: root }
     ProfileDialog {
         id: profileDialog
         app: root

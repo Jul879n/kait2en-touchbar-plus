@@ -43,13 +43,17 @@ RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 PrivateTmp=false
 CONF
 
-# Extensión: detectar si cambió antes de copiar.
+# Extensión de GNOME (no se usa en Hyprland): detectar si cambió antes de copiar.
+gnome=1
+[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || gnome=0
 ext_changed=0
-for f in metadata.json extension.js; do
-  cmp -s "$here/extension/$f" "$ext/$f" || ext_changed=1
-done
-mkdir -p "$ext"
-install -m644 "$here/extension/metadata.json" "$here/extension/extension.js" "$ext/"
+if [ "$gnome" -eq 1 ]; then
+  for f in metadata.json extension.js; do
+    cmp -s "$here/extension/$f" "$ext/$f" || ext_changed=1
+  done
+  mkdir -p "$ext"
+  install -m644 "$here/extension/metadata.json" "$here/extension/extension.js" "$ext/"
+fi
 
 mkdir -p "$share/icons/lucide" "$share/qml" "$HOME/.local/share/applications"
 install -m755 "$here/app/touchbar-plus-settings" "$share/touchbar-plus-settings"
@@ -93,7 +97,9 @@ systemctl --user enable touchbar-plus-repair.path touchbar-plus-repair.service >
 systemctl --user start touchbar-plus-repair.path || true
 systemctl --user restart kait2en-touchbar
 
-if ! gnome-extensions list 2>/dev/null | grep -qx "$uuid"; then
+if [ "$gnome" -eq 0 ]; then
+  :
+elif ! gnome-extensions list 2>/dev/null | grep -qx "$uuid"; then
   echo "El shell aún no conoce la extensión: cierre sesión e inicie otra vez, luego: gnome-extensions enable $uuid"
 elif ! gnome-extensions list --enabled 2>/dev/null | grep -qx "$uuid"; then
   gnome-extensions enable "$uuid" || true

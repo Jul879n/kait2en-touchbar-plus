@@ -2,24 +2,38 @@
 
 //! Link to the touchbar-plus GNOME Shell extension: focus, notifications and
 //! input suggestions arrive as signals, windows and text go out as calls.
+//! On Hyprland the same functions go to `hypr` and `wl-copy` instead.
 
-use std::{thread, time::Duration};
+use std::{
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use zbus::blocking::{Connection, MessageIterator, Proxy, connection::Builder};
 use zbus::{MatchRule, message::Type};
 
-use crate::events::{Bus, Ext};
+use crate::{
+    events::{Bus, Ext},
+    hypr,
+};
 
 const NAME: &str = "org.kait2en.TouchbarPlus.Shell";
 const PATH: &str = "/org/kait2en/TouchbarPlus/Shell";
 const CALL_TIMEOUT: Duration = Duration::from_millis(200);
 
-pub type WindowList = Vec<(u32, String, String)>;
+pub type WindowId = u64;
+pub type WindowList = Vec<(WindowId, String, String)>;
 /// Running apps, most recent first: desktop id, name and windows (id, title).
-pub type AppList = Vec<(String, String, Vec<(u32, String)>)>;
+pub type AppList = Vec<(String, String, Vec<(WindowId, String)>)>;
+/// The same list as the extension sends it.
+type ShellApps = Vec<(String, String, Vec<(u32, String)>)>;
 
 pub fn watch(bus: Bus) -> Result<()> {
+    if hypr::active() {
+        return hypr::watch(bus);
+    }
     thread::Builder::new()
         .name("shell-signals".to_owned())
         .spawn(move || {
@@ -57,6 +71,7 @@ fn listen(bus: &Bus) -> Result<()> {
         match header.member().map(|member| member.as_str()) {
             Some("FocusChanged") => {
                 let Ok((app,)) = body.deserialize::<(String,)>() else { continue };
+                crate::atspi::poke();
                 bus.send(Ext::Focus(app));
             }
             Some("Notification") => {
@@ -83,31 +98,45 @@ fn proxy() -> Result<Proxy<'static>> {
     Ok(Proxy::new(&connection, NAME, PATH, NAME)?)
 }
 
-/// Windows of the shell, asked on a worker so a missing extension never
-/// stalls the bar. `None` reports that the extension did not answer.
+fn fetch_windows() -> Result<WindowList> {
+    if hypr::active() {
+        return hypr::windows();
+    }
+    let (windows,): (Vec<(u32, String, String)>,) = proxy()?.call("ListWindows", &())?;
+    Ok(windows.into_iter().map(|(id, app, title)| (id.into(), app, title)).collect())
+}
+
+fn fetch_apps() -> Result<AppList> {
+    if hypr::active() {
+        return hypr::apps();
+    }
+    let (apps,): (ShellApps,) = proxy()?.call("ListApps", &())?;
+    Ok(apps
+        .into_iter()
+        .map(|(id, name, windows)| (id, name, windows.into_iter().map(|(id, title)| (id.into(), title)).collect()))
+        .collect())
+}
+
+/// Open windows, asked on a worker so a missing extension never stalls the
+/// bar. `None` reports that there was no answer.
 pub fn list_windows(bus: Bus) {
-    thread::spawn(move || {
-        let windows = proxy()
-            .and_then(|proxy| Ok(proxy.call::<_, _, (WindowList,)>("ListWindows", &())?))
-            .map(|(windows,)| windows)
-            .ok();
-        bus.send(Ext::Windows(windows));
-    });
+    thread::spawn(move || bus.send(Ext::Windows(fetch_windows().ok())));
 }
 
-/// Running apps in the order of the shell's app switcher.
+/// Running apps in the order of the app switcher.
 pub fn list_apps(bus: Bus) {
-    thread::spawn(move || {
-        let apps = proxy()
-            .and_then(|proxy| Ok(proxy.call::<_, _, (AppList,)>("ListApps", &())?))
-            .map(|(apps,)| apps)
-            .ok();
-        bus.send(Ext::Apps(apps));
-    });
+    thread::spawn(move || bus.send(Ext::Apps(fetch_apps().ok())));
 }
 
-pub fn activate_window(id: u32) {
-    if let Err(error) = proxy().and_then(|p| Ok(p.call::<_, _, ()>("ActivateWindow", &(id,))?)) {
+pub fn activate_window(id: WindowId) {
+    let result = if hypr::active() {
+        hypr::activate_window(id)
+    } else {
+        u32::try_from(id)
+            .map_err(anyhow::Error::from)
+            .and_then(|id| Ok(proxy()?.call::<_, _, ()>("ActivateWindow", &(id,))?))
+    };
+    if let Err(error) = result {
         eprintln!("kait2en-touchbar-plus: activate window: {error:#}");
     }
 }
@@ -115,10 +144,7 @@ pub fn activate_window(id: u32) {
 /// Brings the latest window of the app called `name` to the front. The
 /// notification source and the app list share the app's display name.
 pub fn focus_app(name: &str) {
-    let apps = proxy()
-        .and_then(|proxy| Ok(proxy.call::<_, _, (AppList,)>("ListApps", &())?))
-        .map(|(apps,)| apps);
-    let apps = match apps {
+    let apps = match fetch_apps() {
         Ok(apps) => apps,
         Err(error) => {
             eprintln!("kait2en-touchbar-plus: focus app: {error:#}");
@@ -151,8 +177,18 @@ pub fn select_suggestion(index: u32) {
     }
 }
 
-/// Puts `text` on the clipboard through the shell.
+/// Puts `text` on the clipboard through the shell or `wl-copy`.
 pub fn insert_text(text: &str) -> bool {
+    if hypr::active() {
+        // `wl-copy` forks to serve the text; null outputs let the parent return.
+        return Command::new("wl-copy")
+            .args(["--type", "text/plain;charset=utf-8", "--", text])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .inspect_err(|error| eprintln!("kait2en-touchbar-plus: wl-copy: {error}"))
+            .is_ok_and(|status| status.success());
+    }
     match proxy().and_then(|p| Ok(p.call::<_, _, ()>("InsertText", &(text,))?)) {
         Ok(()) => true,
         Err(error) => {

@@ -5,16 +5,26 @@
 
 use std::{
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
     thread,
 };
 
 use crate::{
     events::{Bus, Ext},
+    hypr,
     layout::Toggle,
 };
 
 static CAFFEINE: Mutex<Option<Child>> = Mutex::new(None);
+/// Toggles some row of the layout has: only those are worth a process to read.
+static WANTED: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_wanted(toggles: impl IntoIterator<Item = Toggle>) {
+    WANTED.store(toggles.into_iter().fold(0, |mask, toggle| mask | 1 << toggle.index()), Ordering::Relaxed);
+}
 
 fn output(program: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(program).args(args).output().ok()?;
@@ -33,6 +43,38 @@ fn run(program: &str, args: &[&str]) {
     }
 }
 
+/// A DankMaterialShell IPC call and its answer.
+fn dms(target: &str, function: &str) -> Option<String> {
+    output("dms", &["ipc", "call", target, function])
+}
+
+/// Do not disturb, night light and caffeine live in DMS on Hyprland.
+fn read_dms(toggle: Toggle) -> Option<bool> {
+    let (target, function, on) = match toggle {
+        Toggle::Dnd => ("notifications", "getDoNotDisturb", "true"),
+        Toggle::NightLight => ("night", "status", "Night mode: enabled"),
+        Toggle::Caffeine => ("inhibit", "status", "Idle inhibit is enabled"),
+        Toggle::Wifi | Toggle::Bluetooth => return None,
+    };
+    Some(dms(target, function).is_some_and(|answer| answer.starts_with(on)))
+}
+
+fn set_dms(toggle: Toggle, on: bool) -> bool {
+    let (target, function) = match (toggle, on) {
+        (Toggle::Dnd, true) => ("notifications", "enableDoNotDisturbIndefinitely"),
+        (Toggle::Dnd, false) => ("notifications", "disableDoNotDisturb"),
+        (Toggle::NightLight, true) => ("night", "enable"),
+        (Toggle::NightLight, false) => ("night", "disable"),
+        (Toggle::Caffeine, true) => ("inhibit", "enable"),
+        (Toggle::Caffeine, false) => ("inhibit", "disable"),
+        (Toggle::Wifi | Toggle::Bluetooth, _) => return false,
+    };
+    if dms(target, function).is_none() {
+        eprintln!("kait2en-touchbar-plus: dms ipc call {target} {function} failed");
+    }
+    true
+}
+
 fn caffeine_on() -> bool {
     let mut child = CAFFEINE.lock().unwrap_or_else(|e| e.into_inner());
     match child.as_mut() {
@@ -48,6 +90,11 @@ fn caffeine_on() -> bool {
 }
 
 pub fn read(toggle: Toggle) -> bool {
+    if hypr::active()
+        && let Some(on) = read_dms(toggle)
+    {
+        return on;
+    }
     match toggle {
         Toggle::Dnd => output("gsettings", &["get", "org.gnome.desktop.notifications", "show-banners"])
             .is_some_and(|v| v == "false"),
@@ -66,8 +113,11 @@ pub fn read(toggle: Toggle) -> bool {
 
 fn read_all() -> [bool; 5] {
     let mut states = [false; 5];
+    let wanted = WANTED.load(Ordering::Relaxed);
     for toggle in Toggle::ALL {
-        states[toggle.index()] = read(toggle);
+        if wanted & 1 << toggle.index() != 0 {
+            states[toggle.index()] = read(toggle);
+        }
     }
     states
 }
@@ -83,6 +133,10 @@ pub fn set(toggle: Toggle, on: bool, bus: &Bus) {
     let bus = bus.clone();
     thread::spawn(move || {
         let word = if on { "on" } else { "off" };
+        if hypr::active() && set_dms(toggle, on) {
+            bus.send(Ext::Toggles(read_all()));
+            return;
+        }
         match toggle {
             Toggle::Dnd => run(
                 "gsettings",

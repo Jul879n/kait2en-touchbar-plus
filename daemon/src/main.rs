@@ -2,6 +2,7 @@
 
 mod backlight;
 mod art;
+mod auto;
 mod calendar;
 mod config;
 mod display;
@@ -21,8 +22,10 @@ mod mpris;
 mod notify;
 mod policy;
 mod hilda;
+mod hypr;
 mod pomodoro;
 mod renderer;
+mod theme;
 mod screensaver;
 mod shell;
 mod toggles;
@@ -43,7 +46,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -98,14 +101,17 @@ const LEVEL_SIDE_FADE_MS: u64 = 700;
 const LAYER_SLIDE_PX: f32 = 190.0;
 /// Switching rows take 195 ms.
 const LAYER_FADE_MS: u64 = 195;
+const VIVID_FADE_MS: u64 = 260;
 const LAYER_FRAME_MS: u64 = 20;
 /// Track overlay timeline: fade in, hold, fade out.
 const TRACK_FADE_MS: u64 = 700;
 const TRACK_HOLD_MS: u64 = 5_000;
 /// About 30 fps while the overlay fades.
 const TRACK_FRAME_MS: u64 = 33;
+/// Frame time of the now playing visualizer.
+const VISUALIZER_FRAME_MS: u64 = 100;
 /// Terminals paste with Ctrl+Shift+V.
-const TERMINALS: [&str; 2] = ["org.gnome.Ptyxis.desktop", "com.mitchellh.ghostty.desktop"];
+const TERMINALS: [&str; 3] = ["org.gnome.Ptyxis.desktop", "com.mitchellh.ghostty.desktop", "kitty.desktop"];
 /// With the screen dark, a touch lights the bar for this long without touches.
 const SCREEN_OFF_AWAKE_MS: u64 = 120_000;
 /// Notification card: slide in, hold, slide out; a newer one swaps in.
@@ -135,6 +141,13 @@ const SEEK_STEP: Duration = Duration::from_secs(5);
 const SEEK_FAST_STEP: Duration = Duration::from_secs(15);
 
 static STOP: AtomicBool = AtomicBool::new(false);
+/// Write end of the pipe SIGUSR1 wakes the main loop with.
+static DUMP_FD: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn request_dump(_: libc::c_int) {
+    // `write` is async-signal-safe; the signal may land on any thread.
+    unsafe { libc::write(DUMP_FD.load(Ordering::Relaxed), [1u8].as_ptr().cast(), 1) };
+}
 
 extern "C" fn stop(_: i32) {
     STOP.store(true, Ordering::Relaxed);
@@ -287,6 +300,21 @@ struct Switcher {
 }
 
 /// One icon per running app; a touch focuses its latest window.
+/// What a tap on an info widget opens: DMS panels on Hyprland, GNOME apps otherwise.
+fn shortcut_command(kind: &ItemKind, hyprland: bool) -> &'static str {
+    match (kind, hyprland) {
+        (ItemKind::Clock, false) => "gnome-clocks",
+        (ItemKind::Weather, false) => "gnome-weather",
+        (ItemKind::NextEvent, false) => "gnome-calendar",
+        (ItemKind::Battery, false) => "gnome-control-center power",
+        (_, false) => "gnome-system-monitor",
+        (ItemKind::Clock | ItemKind::NextEvent, true) => "dms ipc call dash toggle \"\"",
+        (ItemKind::Weather, true) => "dms ipc call dash toggle weather",
+        (ItemKind::Battery, true) => "dms ipc call control-center toggle",
+        (_, true) => "dms ipc call processlist focusOrToggle",
+    }
+}
+
 fn switcher_row(switcher: &Switcher) -> Vec<ItemKind> {
     let key = |glyph, action| ItemKind::Transient(layout::TransientKey { glyph, action });
     switcher
@@ -516,6 +544,9 @@ struct Runtime {
     shift_next_ms: Option<u64>,
     activity_deadline_ms: Option<u64>,
     activity_dimmed: bool,
+    /// Only one idle dimmer may drive the keyboard light, see
+    /// `system_dimmer_active`.
+    dims_keyboard: bool,
     activity_restore_brightness: Option<u32>,
     activity_max_brightness: Option<u32>,
     activity_esc_shown: bool,
@@ -590,8 +621,9 @@ struct Runtime {
     art: Option<(String, Vec<u8>)>,
     scrub: Option<Scrub>,
     np_next_ms: Option<u64>,
-    viz: [u8; 5],
+    viz: [u8; 9],
     viz_seed: u32,
+    theme_mtime: Option<std::time::SystemTime>,
     toggles_next_ms: Option<u64>,
     sampler: widgets::Sampler,
     widgets_next_ms: Option<u64>,
@@ -604,15 +636,13 @@ impl Runtime {
     fn new(config: Config, state: PersistentState) -> Result<Self> {
         let mut display = Display::open()?;
         let (width, height) = display.dimensions();
-        let mut canvas = Canvas::new(width, height, canvas_color(&config))?;
-        canvas.full_color = config.icon_color == "full";
-        canvas.key_style = config.key_style.chars().next().unwrap_or('A');
+        let canvas = new_canvas(&config, width, height)?;
         display.present(&canvas.pixels, width, height)?;
         let mut backlight = Backlight::open()?;
         backlight.set(0)?;
         let physical_escape = has_physical_escape();
         let custom_keys = keys::load();
-        let custom_labels: Vec<&'static str> = custom_keys.iter().map(|key| key.label).collect();
+        let custom_labels: Vec<&'static str> = custom_keys.iter().map(|key| key.icon.unwrap_or(key.label)).collect();
         let plus = layout::load();
         let (work_min, break_min) = (plus.work_min, plus.break_min);
         let configured = plus
@@ -623,6 +653,7 @@ impl Runtime {
         let custom_codes: Vec<Key> = custom_keys
             .iter()
             .flat_map(|key| key.keys().iter().copied())
+            .chain(auto::send_keys())
             .chain(configured.flat_map(|item| match item {
                 ItemKind::Key(KeySpec {
                     action: CustomAction::Send(keys),
@@ -635,16 +666,17 @@ impl Runtime {
         let haptic = Haptic::open(config.haptic_feedback, config.haptic_touch_up);
         let (level_reader, level_wake) = LevelReader::spawn()?;
         level_wake.set_nonblocking(true)?;
-        let initial_keyboard_brightness = config
-            .activity_backlight
+        let dims_keyboard = config.activity_backlight && !system_dimmer_active();
+        let initial_keyboard_brightness = dims_keyboard
             .then(|| kbdlight::brightness().ok())
             .flatten();
         let activity_restore_brightness =
             initial_keyboard_brightness.filter(|brightness| *brightness > 0);
-        let activity_dimmed = config.activity_backlight && initial_keyboard_brightness == Some(0);
+        let activity_dimmed = dims_keyboard && initial_keyboard_brightness == Some(0);
         let activity_deadline_ms = config
             .activity_backlight
             .then_some(config.activity_timeout_ms);
+        let theme_mtime = theme::modified(&config.theme);
         let pixel_shift_first_ms = config
             .pixel_shift
             .then_some(config.pixel_shift_interval_ms);
@@ -680,6 +712,7 @@ impl Runtime {
             level_stop_felt: false,
             activity_deadline_ms,
             activity_dimmed,
+            dims_keyboard,
             activity_restore_brightness,
             activity_max_brightness: None,
             activity_esc_shown: false,
@@ -749,8 +782,9 @@ impl Runtime {
             art: None,
             scrub: None,
             np_next_ms: None,
-            viz: [4; 5],
+            viz: [4; 9],
             viz_seed: 0x2545_f491,
+            theme_mtime,
             toggles_next_ms: None,
             sampler: widgets::Sampler::default(),
             widgets_next_ms: None,
@@ -758,6 +792,35 @@ impl Runtime {
             animation_start_ms: 0,
             next_animation_ms: None,
         })
+    }
+
+    /// Writes what the bar shows right now to the runtime directory.
+    fn dump_frame(&mut self) {
+        let level = self.backlight.current();
+        let result = (|| -> Result<std::path::PathBuf> {
+            let dir = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
+            let path = std::path::PathBuf::from(dir).join("kait2en-touchbar-plus.png");
+            let (width, height) = self.display.dimensions();
+            let mut pixels = self.display.shown()?;
+            // The PNG has no backlight: off is black and dimmed is darker.
+            if level == 0 {
+                pixels.fill(0);
+            } else if self.dimmed {
+                pixels.iter_mut().for_each(|pixel| *pixel = (*pixel >> 1) & 0x007f_7f7f);
+            }
+            let partial = path.with_extension("part.png");
+            save_png(&pixels, width, height, &partial)?;
+            std::fs::rename(&partial, &path)?;
+            Ok(path)
+        })();
+        match result {
+            Ok(path) => eprintln!(
+                "kait2en-touchbar-plus: frame saved to {} (backlight={level}, dimmed={})",
+                path.display(),
+                self.dimmed
+            ),
+            Err(error) => eprintln!("kait2en-touchbar-plus: save frame: {error:#}"),
+        }
     }
 
     fn now_ms(&self) -> u64 {
@@ -770,6 +833,30 @@ impl Runtime {
         }
     }
 
+    /// The app zone of `app`: its profile in layout.toml, else the automatic
+    /// row for its kind, else `default`, else the fallback row.
+    fn app_zone(&self, app: &str) -> (Vec<ItemKind>, Vec<Slot>) {
+        if self.config.auto_profiles && self.plus.profile_for(app).is_none() {
+            let strip = renderer::row_cols(&self.plus.strip, &self.plus.strip_slots, &self.layout_ctx);
+            let room = self.plus.strip_col.unwrap_or_else(|| layout::GRID_COLS.saturating_sub(strip));
+            // None when nothing of the row would show.
+            let shown = |mut items: Vec<ItemKind>| {
+                // What the strip already has is not repeated.
+                items.retain(|item| !self.plus.strip.contains(item));
+                auto::fit(&mut items, room, |items| renderer::row_cols(items, &[], &self.layout_ctx));
+                (renderer::row_cols(&items, &[], &self.layout_ctx) > 0).then_some(items)
+            };
+            let row = auto::profile_for(app).and_then(shown).or_else(|| {
+                self.plus.default.is_empty().then(|| auto::fallback(app)).and_then(shown)
+            });
+            if let Some(items) = row {
+                return (items, Vec::new());
+            }
+        }
+        let (items, slots) = self.plus.zone_for(app);
+        (items.to_vec(), slots.to_vec())
+    }
+
     /// The media row for the focused app.
     fn media_layout(&mut self) -> Layout {
         let zone: Vec<ItemKind> = if self.panel.is_some() {
@@ -779,11 +866,11 @@ impl Runtime {
         } else if let Some(suggestions) = &self.suggest {
             suggestions.clone()
         } else {
-            self.plus.zone_for(&self.focus_app).0.to_vec()
+            self.app_zone(&self.focus_app).0
         };
         // The panel keeps the Controls button where it sits in the normal row.
         let slots: Vec<Slot> = if self.panel.is_some() {
-            let (items, slots) = self.plus.zone_for(&self.focus_app);
+            let (items, slots) = self.app_zone(&self.focus_app);
             items
                 .iter()
                 .position(|item| *item == ItemKind::Controls)
@@ -793,7 +880,7 @@ impl Runtime {
         } else if self.transient.is_some() || self.suggest.is_some() {
             Vec::new()
         } else {
-            self.plus.zone_for(&self.focus_app).1.to_vec()
+            self.app_zone(&self.focus_app).1
         };
         // With the panel open the strip steps aside so the sliders use the whole bar.
         let (strip, strip_slots, strip_col): (&[ItemKind], &[Slot], Option<u16>) = if self.panel.is_some() {
@@ -999,8 +1086,42 @@ impl Runtime {
         Ok(())
     }
 
+    /// Drops every key index held by a finger once the row under it is rebuilt:
+    /// it could point at another key, or at none.
+    fn forget_held_keys(&mut self) -> Result<()> {
+        for contact in self.contacts.values_mut() {
+            if matches!(
+                contact,
+                Contact::Button(_)
+                    | Contact::MediaHold(_)
+                    | Contact::LevelHold(_)
+                    | Contact::PomoHold(..)
+                    | Contact::Scrub(_)
+                    | Contact::CaffeineHold
+            ) {
+                *contact = Contact::Cancelled;
+                self.keyboard.release()?;
+            }
+        }
+        // The dark esc slot never moves.
+        if let Some(pending) = self.pending.as_mut().filter(|pending| !pending.dark) {
+            pending.button = None;
+        }
+        self.media_hold = None;
+        // A level already repeating no longer depends on the key.
+        if self.level_hold.as_ref().is_some_and(|hold| hold.start_ms.is_none()) {
+            self.level_hold = None;
+        }
+        self.scrub = None;
+        self.caffeine_due = None;
+        self.canvas.hold_progress = None;
+        self.active_button = None;
+        Ok(())
+    }
+
     fn present_keys(&mut self) -> Result<()> {
-        self.layout = if self.state.mode == Mode::Media {
+        let previous_items = self.items.clone();
+        let layout = if self.state.mode == Mode::Media {
             self.media_layout()
         } else {
             Layout::with_custom(
@@ -1010,6 +1131,11 @@ impl Runtime {
                 &self.custom_labels,
             )
         };
+        let rebuilt = self.items != previous_items || !renderer::same_keys(&self.layout.buttons, &layout.buttons);
+        self.layout = layout;
+        if rebuilt {
+            self.forget_held_keys()?;
+        }
         if self.state.mode == Mode::Media {
             self.widgets.clock = widgets::format_clock(&self.plus.clock_format);
             self.canvas
@@ -1031,11 +1157,12 @@ impl Runtime {
     /// Shows the crossfade between the previous row and the freshly drawn
     /// current one for `now`, and ends it once the current row is complete.
     fn present_layer_fade(&mut self, now: u64) -> Result<()> {
+        let duration = if self.canvas.vivid() { VIVID_FADE_MS } else { LAYER_FADE_MS };
         let Some(fade) = self.layer_fade.as_mut() else {
             return Ok(());
         };
         let elapsed = now.saturating_sub(fade.start_ms);
-        if elapsed >= LAYER_FADE_MS {
+        if elapsed >= duration {
             if fade.confirm {
                 self.haptic.firm();
             }
@@ -1047,7 +1174,7 @@ impl Runtime {
             );
         }
         fade.next_ms = now + LAYER_FRAME_MS;
-        let progress = elapsed as f32 / LAYER_FADE_MS as f32;
+        let progress = elapsed as f32 / duration as f32;
         self.blended.resize(self.canvas.pixels.len(), 0);
         compose_slide(
             &fade.from,
@@ -1106,11 +1233,13 @@ impl Runtime {
         }
         let now = self.now_ms();
         self.refresh_key_level();
-        if !self.visible {
+        let was_dark = !self.visible;
+        if was_dark {
             self.learner.wake(now, &self.config);
         }
         self.visible = true;
         self.dialog_poll.store(true, Ordering::Relaxed);
+        atspi::poke();
         self.overlay_shown = false;
         self.activity_esc_shown = false;
         self.escape_fade = None;
@@ -1124,14 +1253,27 @@ impl Runtime {
             self.touches_armed = false;
         }
         self.arm_deadline(now);
+        self.reload_theme();
         self.present_keys()?;
         self.dimmed = false;
         self.widgets_next_ms = Some(now);
         self.np_next_ms = Some(now);
-        self.toggles_next_ms = Some(now + 10_000);
-        self.backlight.set(self.config.active_brightness)?;
+        // Not read while dark: they may have changed meanwhile.
+        self.toggles_next_ms = Some(if was_dark { now } else { now + 10_000 });
+        self.backlight.set(self.lit_brightness())?;
         self.touch_dim(now);
         Ok(())
+    }
+
+    /// DMS rewrites its colors with the wallpaper; applies them if it did.
+    fn reload_theme(&mut self) -> bool {
+        let theme_mtime = theme::modified(&self.config.theme);
+        if theme_mtime == self.theme_mtime {
+            return false;
+        }
+        self.theme_mtime = theme_mtime;
+        apply_theme(&mut self.canvas, &self.config);
+        true
     }
 
     fn go_dark(&mut self, learned_off: bool) -> Result<()> {
@@ -1494,9 +1636,8 @@ impl Runtime {
                 self.arm_deadline(now);
                 Ok(())
             }
-            Some(index) if hold_control(self.layout.buttons[index].action).is_some() => {
-                let (control, delta) = hold_control(self.layout.buttons[index].action)
-                    .expect("checked by the guard");
+            Some(index) if self.held_control(index).is_some() => {
+                let (control, delta) = self.held_control(index).expect("checked by the guard");
                 let touched = pending.deadline_ms - self.config.two_finger_window_ms;
                 self.contacts.insert(pending.slot, Contact::LevelHold(index));
                 self.level_hold = Some(LevelHold {
@@ -1521,8 +1662,8 @@ impl Runtime {
             }
             Some(index)
                 if matches!(
-                    self.layout.buttons[index].action,
-                    Action::Item(item) if self.items.get(item) == Some(&ItemKind::Pomodoro)
+                    self.layout.buttons.get(index).map(|button| button.action),
+                    Some(Action::Item(item)) if self.items.get(item) == Some(&ItemKind::Pomodoro)
                 ) =>
             {
                 let touched = pending.deadline_ms - self.config.two_finger_window_ms;
@@ -1819,7 +1960,7 @@ impl Runtime {
             return Ok(());
         }
         if !self.overlay_shown {
-            self.backlight.set(self.config.active_brightness)?;
+            self.backlight.set(self.lit_brightness())?;
             self.overlay_shown = true;
         }
         Ok(())
@@ -1903,6 +2044,25 @@ impl Runtime {
         true
     }
 
+    fn step_keyboard_backlight(&mut self, up: bool) -> Result<()> {
+        // During an idle fade the LED is not at the level the user chose.
+        let chosen = (self.backlight_fade.is_some() || self.activity_dimmed)
+            .then_some(self.activity_restore_brightness)
+            .flatten();
+        let current = match chosen {
+            Some(level) => level,
+            None => kbdlight::brightness()?,
+        };
+        let level = kbdlight::stepped(current, kbdlight::maximum_brightness()?, up);
+        kbdlight::set_brightness(level)?;
+        self.backlight_fade = None;
+        self.activity_dimmed = false;
+        self.activity_current_brightness = Some(level);
+        self.activity_restore_brightness = Some(level);
+        self.refresh_key_level();
+        Ok(())
+    }
+
     fn keyboard_backlight_changed(&mut self) -> Result<()> {
         if let Ok(brightness) = kbdlight::brightness() {
             let chosen = self.backlight_fade.is_none()
@@ -1936,11 +2096,22 @@ impl Runtime {
         Ok(())
     }
 
+    /// Backlight level for a lit bar: `active_brightness`, or low (1) while the
+    /// display is at 50 % or less when `follow_display_brightness` is set.
+    fn lit_brightness(&self) -> u32 {
+        let active = self.config.active_brightness;
+        let low = self.config.follow_display_brightness
+            && levels::brightness().percent.is_some_and(|percent| percent <= 50);
+        if low { active.min(1) } else { active }
+    }
+
     /// Restores full brightness and rearms the idle dimming.
     fn touch_dim(&mut self, now: u64) {
         if self.dimmed {
             self.dimmed = false;
-            if let Err(error) = self.backlight.set(self.config.active_brightness) {
+            // Not read while dimmed: they may have changed meanwhile.
+            self.toggles_next_ms = Some(now);
+            if let Err(error) = self.backlight.set(self.lit_brightness()) {
                 eprintln!("kait2en-touchbar-plus: undim Touch Bar: {error:#}");
             }
         }
@@ -1990,6 +2161,7 @@ impl Runtime {
 
     fn user_activity(&mut self, now: u64, show_esc: bool) -> Result<()> {
         self.touch_dim(now);
+        hilda::activity();
         if !self.config.activity_backlight {
             return Ok(());
         }
@@ -2072,19 +2244,21 @@ impl Runtime {
             && let Err(error) = self.go_dark(false) {
                 eprintln!("kait2en-touchbar-plus: darken Touch Bar after inactivity: {error:#}");
             }
-        match kbdlight::brightness() {
-            Ok(brightness) => {
-                self.activity_current_brightness = Some(brightness);
-                if brightness > 0 {
-                    self.activity_restore_brightness = Some(brightness);
-                    self.start_backlight_fade(self.now_ms(), brightness, 0);
-                } else {
-                    self.backlight_fade = None;
-                    self.activity_dimmed = true;
+        if self.dims_keyboard {
+            match kbdlight::brightness() {
+                Ok(brightness) => {
+                    self.activity_current_brightness = Some(brightness);
+                    if brightness > 0 {
+                        self.activity_restore_brightness = Some(brightness);
+                        self.start_backlight_fade(self.now_ms(), brightness, 0);
+                    } else {
+                        self.backlight_fade = None;
+                        self.activity_dimmed = true;
+                    }
                 }
-            }
-            Err(error) => {
-                eprintln!("kait2en-touchbar-plus: read keyboard brightness before dimming: {error:#}")
+                Err(error) => {
+                    eprintln!("kait2en-touchbar-plus: read keyboard brightness before dimming: {error:#}")
+                }
             }
         }
         if self.activity_esc_shown {
@@ -2219,9 +2393,13 @@ impl Runtime {
             }
     }
 
+    fn held_control(&self, index: usize) -> Option<(layout::Control, i32)> {
+        self.layout.buttons.get(index).and_then(|button| hold_control(button.action))
+    }
+
     /// `Some(true)` for next, `Some(false)` for previous.
     fn media_direction(&self, index: usize) -> Option<bool> {
-        match self.layout.buttons[index].action {
+        match self.layout.buttons.get(index)?.action {
             Action::Key(Key::NextSong) => Some(true),
             Action::Key(Key::PreviousSong) => Some(false),
             _ => None,
@@ -2273,7 +2451,7 @@ impl Runtime {
     }
 
     fn is_esc(&self, index: usize) -> bool {
-        self.layout.buttons[index].action == Action::Key(Key::Esc)
+        self.layout.buttons.get(index).is_some_and(|button| button.action == Action::Key(Key::Esc))
     }
 
     /// Redraws the media row when only widget data changed.
@@ -2281,11 +2459,12 @@ impl Runtime {
         if self.visible
             && self.state.mode == Mode::Media
             && self.touch_id == TouchIdState::Idle
-            && self.layer_fade.is_none()
             && self.toast.is_none()
             && self.level_kind.is_none()
             && !self.overlay_shown
         {
+            // Also during a row fade: present_keys redraws its target, or a
+            // change arriving then (workspace highlight) would be lost.
             self.present_keys()?;
         }
         Ok(())
@@ -2309,7 +2488,9 @@ impl Runtime {
             self.clock_next_ms = Some(now + widgets::ms_to_next_minute() + 20);
             let clock = widgets::format_clock(&self.plus.clock_format);
             self.update_next_event()?;
-            if clock != self.widgets.clock {
+            // With `always_on` the bar may never wake again to see them.
+            let recolored = self.reload_theme();
+            if recolored || clock != self.widgets.clock {
                 self.widgets.clock = clock;
                 self.refresh_widgets()?;
             }
@@ -2317,7 +2498,8 @@ impl Runtime {
         if self.toggles_next_ms.is_some_and(|due| now >= due) {
             if self.visible && self.has_toggles() {
                 self.toggles_next_ms = Some(now + 10_000);
-                if let Some(bus) = &self.bus {
+                // Each read starts processes: none while nobody is looking closely.
+                if let Some(bus) = self.bus.as_ref().filter(|_| !self.dimmed) {
                     toggles::refresh(bus);
                 }
             } else {
@@ -2424,7 +2606,7 @@ impl Runtime {
             .now_playing
             .as_ref()
             .is_some_and(|view| view.art.is_some());
-        let (left, right) = renderer::now_playing_bar(&button, has_art);
+        let (left, right) = renderer::now_playing_bar(&button, has_art, self.canvas.now_playing_inset());
         (((x as f32) - left) / (right - left).max(1.0)).clamp(0.0, 1.0)
     }
 
@@ -2480,9 +2662,9 @@ impl Runtime {
             self.np_next_ms = None;
             return Ok(());
         }
-        let animated = playing && self.plus.visualizer;
+        let animated = playing && self.plus.visualizer && !self.dimmed;
         self.np_next_ms = (playing || self.scrub.is_some())
-            .then(|| now + if animated { TRACK_FRAME_MS } else { 1_000 });
+            .then(|| now + if animated { VISUALIZER_FRAME_MS } else { 1_000 });
         if playing && now.saturating_sub(self.position_read_ms) >= 5_000 {
             self.read_position(now);
         }
@@ -2506,6 +2688,19 @@ impl Runtime {
     fn toggles_changed(&mut self, states: [bool; 5]) -> Result<()> {
         if self.layout_ctx.toggles != states {
             self.layout_ctx.toggles = states;
+            self.refresh_widgets()?;
+        }
+        Ok(())
+    }
+
+    fn workspaces_changed(&mut self, mask: u16, active: u8) -> Result<()> {
+        if (self.layout_ctx.workspaces, self.layout_ctx.active_workspace) == (mask, active) {
+            return Ok(());
+        }
+        (self.layout_ctx.workspaces, self.layout_ctx.active_workspace) = (mask, active);
+        // Cells come and go: with a finger down the redraw waits for its release,
+        // so held button indices stay valid.
+        if self.contacts.is_empty() {
             self.refresh_widgets()?;
         }
         Ok(())
@@ -2564,6 +2759,8 @@ impl Runtime {
             ItemKind::Toggle(toggle) => {
                 if let Some(bus) = &self.bus {
                     toggles::set(toggle, !self.layout_ctx.toggles[toggle.index()], bus);
+                    // Some services apply the change after the command returns.
+                    self.toggles_next_ms = Some(now + 1_000);
                 }
             }
             ItemKind::NowPlaying => {
@@ -2572,15 +2769,15 @@ impl Runtime {
                         eprintln!("kait2en-touchbar-plus: play/pause: {error:#}");
                     }
             }
-            ItemKind::Clock => CustomKey::run("gnome-clocks"),
-            ItemKind::Weather => CustomKey::run("gnome-weather"),
-            ItemKind::NextEvent => CustomKey::run("gnome-calendar"),
-            ItemKind::Battery => CustomKey::run("gnome-control-center power"),
-            ItemKind::Cpu
+            ItemKind::Clock
+            | ItemKind::Weather
+            | ItemKind::NextEvent
+            | ItemKind::Battery
+            | ItemKind::Cpu
             | ItemKind::Memory
             | ItemKind::Temperature
             | ItemKind::Fan
-            | ItemKind::Network => CustomKey::run("gnome-system-monitor"),
+            | ItemKind::Network => CustomKey::run(shortcut_command(&kind, hypr::active())),
             ItemKind::Pomodoro => self.pomodoro_tap(now)?,
             ItemKind::Hilda => hilda::touch(),
             ItemKind::Controls => self.toggle_panel(now),
@@ -2654,7 +2851,7 @@ impl Runtime {
             .skip(page * per)
             .take(per)
             .map(|(id, _, title)| {
-                let label: String = title.chars().filter(char::is_ascii).take(12).collect();
+                let label: String = title.chars().take(12).collect();
                 let label = if label.trim().is_empty() { "-".into() } else { label };
                 ItemKind::Transient(layout::TransientKey {
                     glyph: layout::TransientGlyph::Text(layout::intern(label.trim_end())),
@@ -2886,7 +3083,7 @@ impl Runtime {
         if app.starts_with("window:") || app == self.focus_app {
             return Ok(());
         }
-        let changed = self.plus.zone_for(&app) != self.plus.zone_for(&self.focus_app);
+        let changed = self.app_zone(&app) != self.app_zone(&self.focus_app);
         self.focus_app = app;
         if !changed {
             return Ok(());
@@ -2908,7 +3105,7 @@ impl Runtime {
             let clip_left = if self.physical_escape {
                 0
             } else {
-                usize::from(self.layout.buttons[0].right) + 1
+                self.layout.buttons.first().map_or(0, |button| usize::from(button.right) + 1)
             };
             self.layer_fade = Some(LayerFade {
                 from,
@@ -3116,7 +3313,7 @@ impl Runtime {
         eprintln!("kait2en-touchbar-plus: caffeine hold fired");
         self.canvas.hold_progress = None;
         self.contacts.insert(slot, Contact::Cancelled);
-        if let Action::Item(item) = self.layout.buttons[index].action {
+        if let Some(Action::Item(item)) = self.layout.buttons.get(index).map(|button| button.action) {
             self.item_pressed(item)?;
         }
         self.haptic.click();
@@ -3126,15 +3323,24 @@ impl Runtime {
 
     fn is_caffeine(&self, index: usize) -> bool {
         matches!(
-            self.layout.buttons[index].action,
-            Action::Item(item)
+            self.layout.buttons.get(index).map(|button| button.action),
+            Some(Action::Item(item))
                 if self.items.get(item) == Some(&ItemKind::Toggle(layout::Toggle::Caffeine))
         )
     }
 
     fn press_button(&mut self, index: usize, now: u64) -> Result<()> {
         self.touch_dim(now);
-        match self.layout.buttons[index].action {
+        let Some(action) = self.layout.buttons.get(index).map(|button| button.action) else {
+            return Ok(());
+        };
+        match action {
+            // No compositor binds these keys by default, so set the light here.
+            Action::Key(key @ (Key::IllumUp | Key::IllumDown)) => {
+                if let Err(error) = self.step_keyboard_backlight(key == Key::IllumUp) {
+                    eprintln!("kait2en-touchbar-plus: step keyboard backlight: {error:#}");
+                }
+            }
             Action::Key(key) => self.keyboard.press(key)?,
             // Personal keys act once per tap. Holding repeats nothing.
             Action::Custom(custom) => match self.custom_keys.get(custom).map(|key| &key.action) {
@@ -3144,6 +3350,11 @@ impl Runtime {
             },
             Action::Item(item) => self.item_pressed(item)?,
             Action::Player(command) => self.player_command(command, now)?,
+            Action::Workspace(id) => {
+                if let Err(error) = hypr::focus_workspace(id) {
+                    eprintln!("kait2en-touchbar-plus: focus workspace {id}: {error:#}");
+                }
+            }
         }
         self.haptic.key_press();
         self.active_button = Some(index);
@@ -3602,7 +3813,7 @@ impl Runtime {
         let clip_left = if self.physical_escape {
             0
         } else {
-            usize::from(self.layout.buttons[0].right) + 1
+            self.layout.buttons.first().map_or(0, |button| usize::from(button.right) + 1)
         };
         self.layer_fade = Some(LayerFade {
             from,
@@ -3642,7 +3853,7 @@ impl Runtime {
         }
         self.next_animation_ms = None;
         self.render_touch_id(now)?;
-        self.backlight.set(self.config.active_brightness)
+        self.backlight.set(self.lit_brightness())
     }
 
     /// Draws the prompt and schedules the next frame while it shows an arrow.
@@ -3895,6 +4106,19 @@ fn compose_slide(
 
 /// Full-color icons bring their own hue; text and outlines stay neutral
 /// instead of taking the (usually green) key color.
+fn new_canvas(config: &Config, width: u16, height: u16) -> Result<Canvas> {
+    let mut canvas = Canvas::new(width, height, canvas_color(config))?;
+    canvas.key_style = config.key_style.chars().next().unwrap_or('A');
+    apply_theme(&mut canvas, config);
+    Ok(canvas)
+}
+
+/// The theme of the configuration; without one, its icon colors.
+fn apply_theme(canvas: &mut Canvas, config: &Config) {
+    canvas.full_color = config.icon_color == "full";
+    canvas.set_palette(theme::Palette::load(&config.theme), canvas_color(config));
+}
+
 fn canvas_color(config: &Config) -> u32 {
     if config.icon_color == "full" {
         0x00dce6ff
@@ -3908,14 +4132,13 @@ fn canvas_color(config: &Config) -> u32 {
 /// the colors, texts and motion of the configuration.
 fn snapshot_touch_id(prefix: &str, styles: &str) -> Result<()> {
     let config = Config::load()?;
-    let mut canvas = Canvas::new(2008, 60, canvas_color(&config))?;
-    canvas.full_color = config.icon_color == "full";
+    let mut canvas = new_canvas(&config, 2008, 60)?;
     for style in styles.chars() {
         let mut look = config.touch_id_look();
         look.style = style;
         for state in renderer::TOUCH_ID_STATES {
             canvas.touch_id(&look, state, 0.7, None, false);
-            save_png(&canvas, &format!("{prefix}-{style}-{state}.png"))?;
+            save_png(&canvas.pixels, canvas.width, canvas.height, format!("{prefix}-{style}-{state}.png"))?;
         }
     }
     Ok(())
@@ -3924,28 +4147,27 @@ fn snapshot_touch_id(prefix: &str, styles: &str) -> Result<()> {
 /// `<prefix>-<style>-<layer>.png` of the F and special layers in each key style.
 fn snapshot_keys(prefix: &str, styles: &str) -> Result<()> {
     let config = Config::load()?;
-    let mut canvas = Canvas::new(2008, 60, canvas_color(&config))?;
-    canvas.full_color = config.icon_color == "full";
+    let mut canvas = new_canvas(&config, 2008, 60)?;
     for style in styles.chars() {
         canvas.key_style = style;
         for (mode, name) in [(Mode::Function, "function"), (Mode::Special, "special")] {
             canvas.keys_with(&Layout::new(mode, 2008, false), None, None);
-            save_png(&canvas, &format!("{prefix}-{style}-{name}.png"))?;
+            save_png(&canvas.pixels, canvas.width, canvas.height, format!("{prefix}-{style}-{name}.png"))?;
         }
     }
     Ok(())
 }
 
-fn save_png(canvas: &Canvas, path: &str) -> Result<()> {
-    let mut rgb = Vec::with_capacity(canvas.pixels.len() * 3);
-    for pixel in &canvas.pixels {
+fn save_png(pixels: &[u32], width: u16, height: u16, path: impl AsRef<Path>) -> Result<()> {
+    let mut rgb = Vec::with_capacity(pixels.len() * 3);
+    for pixel in pixels {
         rgb.extend_from_slice(&[(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8]);
     }
     image::save_buffer(
         path,
         &rgb,
-        u32::from(canvas.width),
-        u32::from(canvas.height),
+        u32::from(width),
+        u32::from(height),
         image::ExtendedColorType::Rgb8,
     )?;
     Ok(())
@@ -3954,35 +4176,20 @@ fn save_png(canvas: &Canvas, path: &str) -> Result<()> {
 fn snapshot(path: &str) -> Result<()> {
     let config = Config::load()?;
     let plus = layout::load();
-    let mut canvas = Canvas::new(2008, 60, canvas_color(&config))?;
-    canvas.full_color = config.icon_color == "full";
-    canvas.key_style = config.key_style.chars().next().unwrap_or('A');
-    let ctx = LayoutCtx { player_active: true, ..LayoutCtx::default() };
+    let mut canvas = new_canvas(&config, 2008, 60)?;
+    let ctx = LayoutCtx { player_active: true, workspaces: 0b111, active_workspace: 2, ..LayoutCtx::default() };
     let mut data = widgets::WidgetData {
         clock: "19:45".into(),
         weather: Some(widgets::Weather { temp_c: 23, icon: "cloud-sun" }),
         now_playing: Some(widgets::NowPlayingView {
             line: "Queen - Bohemian Rhapsody".into(),
             fraction: 0.4,
-            bars: Some([6, 14, 9, 16, 7]),
+            bars: Some([6, 14, 9, 16, 7, 12, 5, 15, 10]),
             ..Default::default()
         }),
         ..Default::default()
     };
-    let save = |canvas: &Canvas, path: &std::path::Path| -> Result<()> {
-        let mut rgb = Vec::with_capacity(canvas.pixels.len() * 3);
-        for pixel in &canvas.pixels {
-            rgb.extend_from_slice(&[(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8]);
-        }
-        image::save_buffer(
-            path,
-            &rgb,
-            u32::from(canvas.width),
-            u32::from(canvas.height),
-            image::ExtendedColorType::Rgb8,
-        )?;
-        Ok(())
-    };
+    let save = |canvas: &Canvas, path: &std::path::Path| save_png(&canvas.pixels, canvas.width, canvas.height, path);
     let bar = Layout::from_placed(&plus.default, &plus.default_slots, &plus.strip, &plus.strip_slots, plus.strip_col, 2008, true, &ctx);
     canvas.keys_with(&bar, None, Some(&data));
     save(&canvas, std::path::Path::new(path))?;
@@ -4029,7 +4236,7 @@ fn snapshot(path: &str) -> Result<()> {
     canvas.keys_with(&dialog_layout, None, Some(&data));
     save(&canvas, &std::path::Path::new(path).with_extension("dialog.png"))?;
     let app = |id: &str, name: &str, windows: &[&str]| {
-        (id.to_owned(), name.to_owned(), windows.iter().enumerate().map(|(i, t)| (i as u32, (*t).to_owned())).collect())
+        (id.to_owned(), name.to_owned(), windows.iter().enumerate().map(|(i, t)| (i as u64, (*t).to_owned())).collect())
     };
     let switcher = Switcher {
         apps: vec![
@@ -4084,6 +4291,13 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|arg| arg == "--detach") {
         return usb::restore_firmware_configuration();
+    }
+    if std::env::args().any(|arg| arg == "--list-app-types") {
+        i18n::set(&Config::load()?.language);
+        use std::io::Write as _;
+        // A closed pipe (`| head`) is not an error.
+        let _ = writeln!(std::io::stdout(), "{}", auto::types(&apps::installed(), i18n::code()));
+        return Ok(());
     }
     if std::env::args().any(|arg| arg == "--check-config") {
         return match Config::load()
@@ -4147,6 +4361,12 @@ fn main() -> Result<()> {
     }
     let (bus, ext_rx, mut ext_wake) = events::channel()?;
     runtime.bus = Some(bus.clone());
+    let plus = &runtime.plus;
+    let every_item = plus.default.iter().chain(&plus.strip).chain(plus.profiles.iter().flat_map(|p| &p.items));
+    toggles::set_wanted(every_item.filter_map(|item| match item {
+        ItemKind::Toggle(toggle) => Some(*toggle),
+        _ => None,
+    }));
     toggles::refresh(&bus);
     screensaver::watch(bus.clone())?;
     upower::watch(bus.clone())?;
@@ -4154,8 +4374,14 @@ fn main() -> Result<()> {
     shell::watch(bus.clone())?;
     atspi::watch(bus.clone(), runtime.dialog_poll.clone())?;
     weather::watch(bus.clone(), runtime.plus.weather.clone())?;
-    hilda::watch(bus.clone())?;
-    if runtime.plus.default.iter().chain(&runtime.plus.strip).chain(runtime.plus.profiles.iter().flat_map(|p| &p.items)).any(|item| *item == ItemKind::NextEvent) {
+    let configured = |kind: ItemKind| {
+        let plus = &runtime.plus;
+        plus.default.iter().chain(&plus.strip).chain(plus.profiles.iter().flat_map(|p| &p.items)).any(|item| *item == kind)
+    };
+    if configured(ItemKind::Hilda) {
+        hilda::watch(bus.clone())?;
+    }
+    if configured(ItemKind::NextEvent) {
         calendar::watch(bus.clone())?;
     }
 
@@ -4163,6 +4389,11 @@ fn main() -> Result<()> {
         libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
     }
+    let (dump_writer, mut dump_wake) = UnixStream::pair()?;
+    dump_writer.set_nonblocking(true)?;
+    dump_wake.set_nonblocking(true)?;
+    DUMP_FD.store(dump_writer.as_raw_fd(), Ordering::Relaxed);
+    unsafe { libc::signal(libc::SIGUSR1, request_dump as *const () as libc::sighandler_t) };
 
     let mut touch_input = Libinput::new_with_udev(Interface);
     let mut main_input = Libinput::new_with_udev(Interface);
@@ -4218,6 +4449,11 @@ fn main() -> Result<()> {
             },
             pollfd {
                 fd: ext_wake.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            pollfd {
+                fd: dump_wake.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -4284,6 +4520,7 @@ fn main() -> Result<()> {
                     events::Ext::Art(url, gray) => runtime.art_loaded(url, gray)?,
                     events::Ext::HildaFrame(sprite) => runtime.hilda_frame(sprite)?,
                     events::Ext::Toggles(states) => runtime.toggles_changed(states)?,
+                    events::Ext::Workspaces(mask, active) => runtime.workspaces_changed(mask, active)?,
                     events::Ext::Events(events) => runtime.events_changed(events)?,
                     events::Ext::Weather(weather) => runtime.weather_changed(weather)?,
                     events::Ext::Battery(percent, charging) => {
@@ -4364,6 +4601,12 @@ fn main() -> Result<()> {
         }
         runtime.tick()?;
         runtime.flush_level()?;
+        hilda::set_lit(runtime.visible && !runtime.dimmed);
+        if poll_fds[7].revents & libc::POLLIN != 0 {
+            let mut discard = [0u8; 64];
+            while dump_wake.read(&mut discard).is_ok() {}
+            runtime.dump_frame();
+        }
     }
     toggles::shutdown();
     runtime.go_dark(false)?;
@@ -4436,6 +4679,16 @@ fn screen_transition(was_off: bool, now_off: bool, enabled: bool, always_on: boo
     }
 }
 
+/// KaiT2en's `t2-kbd-backlight` service fades the same LED on its own timer.
+/// With two dimmers, one reads the other's faded level and each restores a
+/// different one, so a level the user just lowered comes back up.
+fn system_dimmer_active() -> bool {
+    std::process::Command::new("systemctl")
+        .args(["is-active", "--quiet", "t2-kbd-backlight.service"])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -4471,6 +4724,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn keyboard_light_steps_a_tenth_and_stops_at_the_ends() {
+        assert_eq!(kbdlight::stepped(14660, 14660, false), 13194);
+        assert_eq!(kbdlight::stepped(14000, 14660, true), 14660);
+        assert_eq!(kbdlight::stepped(100, 14660, false), 0);
+        assert_eq!(kbdlight::stepped(0, 3, true), 1);
+    }
+
+    #[test]
     fn hold_repeats_volume_and_brightness() {
         use layout::Control;
         assert_eq!(hold_control(Action::Key(Key::VolumeUp)), Some((Control::Volume, 1)));
@@ -4481,6 +4742,16 @@ mod tests {
         // One finger then steps like the multi-finger swipe does.
         let mut swipe = Swipe::new(SwipeKind::Volume, 500.0, 40.0);
         assert_eq!(swipe.advance(581.0), 2);
+    }
+
+    #[test]
+    fn reloading_without_a_palette_keeps_full_color_icons() {
+        let mut canvas = Canvas::new(100, 60, 0x00dce6ff).unwrap();
+        let config = Config { icon_color: "full".into(), theme: "classic".into(), ..Config::default() };
+        // As a theme with colors of its own leaves it.
+        canvas.full_color = false;
+        apply_theme(&mut canvas, &config);
+        assert!(canvas.full_color);
     }
 
     #[test]

@@ -69,6 +69,34 @@ fn find_notice_icon(app: &str, icon: &str) -> Option<PathBuf> {
     })
 }
 
+/// Desktop id of the app behind a window class: a file of that name, else the
+/// entry whose `StartupWMClass` is the class.
+pub fn desktop_id_for(class: &str) -> String {
+    let dirs = desktop_dirs();
+    let plain = format!("{class}.desktop");
+    for id in [plain.clone(), plain.to_lowercase()] {
+        if dirs.iter().any(|dir| dir.join(&id).exists()) {
+            return id;
+        }
+    }
+    dirs.iter()
+        .find_map(|dir| {
+            fs::read_dir(dir).ok()?.flatten().find_map(|file| {
+                let id = file.file_name().into_string().ok()?;
+                let found = id.ends_with(".desktop")
+                    && entry_value(&fs::read_to_string(file.path()).ok()?, "StartupWMClass=")
+                        .is_some_and(|value| value.eq_ignore_ascii_case(class));
+                found.then_some(id)
+            })
+        })
+        .unwrap_or(plain)
+}
+
+/// `Name=` of the app's desktop entry.
+pub fn desktop_name(desktop_id: &str) -> Option<String> {
+    desktop_value(desktop_id, "Name=")
+}
+
 /// Plain id of a `.desktop` file: no path parts, only safe characters.
 pub fn is_desktop_id(id: &str) -> bool {
     id.strip_suffix(".desktop")
@@ -113,6 +141,29 @@ fn icon_file(name: &str) -> Option<PathBuf> {
         .find(|path| path.exists())
 }
 
+/// Text of the app's desktop entry file.
+pub fn desktop_body(desktop_id: &str) -> Option<String> {
+    desktop_dirs().iter().find_map(|dir| fs::read_to_string(dir.join(desktop_id)).ok())
+}
+
+/// Every app a launcher would show, as (desktop id, entry); the first file of an id wins.
+pub fn installed() -> Vec<(String, String)> {
+    let mut seen = std::collections::BTreeMap::new();
+    for dir in desktop_dirs() {
+        for file in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(id) = file.file_name().into_string() else { continue };
+            if is_desktop_id(&id) && !seen.contains_key(&id)
+                && let Ok(body) = fs::read_to_string(file.path())
+            {
+                seen.insert(id, body);
+            }
+        }
+    }
+    seen.into_iter()
+        .filter(|(_, body)| !["NoDisplay=", "Hidden="].iter().any(|key| entry_value(body, key) == Some("true")))
+        .collect()
+}
+
 fn desktop_dirs() -> Vec<PathBuf> {
     vec![
         home().join(".local/share/applications"),
@@ -124,19 +175,34 @@ fn desktop_dirs() -> Vec<PathBuf> {
 }
 
 fn icon_name(desktop_id: &str) -> Option<String> {
+    desktop_value(desktop_id, "Icon=")
+}
+
+fn desktop_value(desktop_id: &str, key: &str) -> Option<String> {
     desktop_dirs().iter().find_map(|dir| {
         let body = fs::read_to_string(dir.join(desktop_id)).ok()?;
-        let mut in_entry = false;
-        for line in body.lines() {
-            if line.starts_with('[') {
-                in_entry = line == "[Desktop Entry]";
-            } else if in_entry
-                && let Some(value) = line.strip_prefix("Icon=") {
-                    return Some(value.trim().to_owned());
-                }
-        }
-        None
+        entry_value(&body, key).map(str::to_owned)
     })
+}
+
+/// Value of `key` in the `[Desktop Entry]` group.
+fn entry_value<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+    group_value(body, "Desktop Entry", key)
+}
+
+/// Value of `key` in the `[group]` group.
+pub fn group_value<'a>(body: &'a str, group: &str, key: &str) -> Option<&'a str> {
+    let mut in_group = false;
+    for line in body.lines() {
+        if let Some(header) = line.strip_prefix('[') {
+            in_group = header.strip_suffix(']') == Some(group);
+        } else if in_group
+            && let Some(value) = line.strip_prefix(key)
+        {
+            return Some(value.trim());
+        }
+    }
+    None
 }
 
 fn theme_dirs() -> Vec<PathBuf> {
@@ -152,12 +218,23 @@ fn home() -> PathBuf {
     env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
+/// Side in px of a user icon, the size of the Lucide key icons.
+pub const USER_ICON_SIZE: u32 = 31;
+
+/// `name.svg` of the user's icons folder; `name` comes from `keys::user_icon`.
+pub fn load_user_icon(name: &str) -> Option<Vec<u8>> {
+    let path = crate::config::plus_dir().join("icons").join(name);
+    fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() <= 1 << 20).then_some(())?;
+    load_rgba(&path, USER_ICON_SIZE)
+}
+
 /// `size`x`size` RGBA pixels of the PNG at `path`.
 pub fn load_rgba(path: &Path, size: u32) -> Option<Vec<u8>> {
     let image = if path.extension().is_some_and(|ext| ext == "svg") {
-        // No SVG renderer is linked in: ImageMagick rasterizes it once.
+        // No SVG renderer is linked in: ImageMagick rasterizes it once, straight
+        // to the final size. A fixed high density cost 370 MB on 1024 px icons.
         let output = std::process::Command::new("magick")
-            .args(["-background", "none", "-density", "384"])
+            .args(["-background", "none", "-size", &format!("{size}x{size}")])
             .arg(path)
             .args(["-resize", &format!("{size}x{size}"), "png:-"])
             .output()

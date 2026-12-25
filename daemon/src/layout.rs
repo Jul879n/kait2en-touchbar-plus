@@ -125,6 +125,8 @@ pub enum ItemKind {
     Windows,
     /// Opens a row with the running apps; a touch focuses one.
     Apps,
+    /// One key per Hyprland workspace, the active one lit.
+    Workspaces,
     /// Blank columns of the grid.
     Spacer,
     /// One button that opens the volume, brightness and keyboard sliders.
@@ -156,7 +158,7 @@ pub enum TransientAction {
     Suggest(u32),
     /// Index into the emoji favorites.
     Emoji(usize),
-    Window(u32),
+    Window(crate::shell::WindowId),
     NextPage,
     Close,
     /// Index into the buttons of the open dialog of the focused app.
@@ -522,6 +524,7 @@ fn kind(raw: ItemRaw) -> Result<ItemKind> {
         "emoji" => simple(ItemKind::Emoji),
         "windows" => simple(ItemKind::Windows),
         "apps" => simple(ItemKind::Apps),
+        "workspaces" => simple(ItemKind::Workspaces),
         "spacer" => simple(ItemKind::Spacer),
         "controls" => simple(ItemKind::Controls),
         "toggle" => {
@@ -549,7 +552,16 @@ fn key(mut raw: ItemRaw) -> Result<ItemKind> {
         }
         None => None,
     };
+    // A user SVG that cannot be drawn leaves its label or the start of its name.
+    let mut icon_fallback = None;
     let icon = match raw.icon.as_deref() {
+        Some(name) if name.ends_with(".svg") => {
+            let (icon, fallback) = crate::keys::user_icon(name)?;
+            if icon.is_none() {
+                icon_fallback = Some(fallback);
+            }
+            icon
+        }
         Some(name) => Some(
             lucide::names()
                 .find(|icon| *icon == name)
@@ -575,6 +587,7 @@ fn key(mut raw: ItemRaw) -> Result<ItemKind> {
         }
         None => None,
     };
+    let label = label.or(icon_fallback);
     // An app without an icon file shows the start of its id instead of an empty key.
     let label = label.or_else(|| {
         let id = raw.app.as_deref().filter(|_| icon.is_none() && app_icon.is_none())?;
@@ -772,14 +785,17 @@ fn build(mut file: File, strict: bool) -> Result<LayoutConfig> {
 }
 
 impl LayoutConfig {
-    /// Items of the first profile that lists `app_id`, else the default zone.
-    pub fn zone_for(&self, app_id: &str) -> (&[ItemKind], &[Slot]) {
+    /// Items of the first profile that lists `app_id`.
+    pub fn profile_for(&self, app_id: &str) -> Option<(&[ItemKind], &[Slot])> {
         self.profiles
             .iter()
             .find(|profile| profile.apps.iter().any(|app| app == app_id))
-            .map_or((&self.default[..], &self.default_slots[..]), |profile| {
-                (&profile.items[..], &profile.slots[..])
-            })
+            .map(|profile| (&profile.items[..], &profile.slots[..]))
+    }
+
+    /// The profile of `app_id`, else the default zone.
+    pub fn zone_for(&self, app_id: &str) -> (&[ItemKind], &[Slot]) {
+        self.profile_for(app_id).unwrap_or((&self.default[..], &self.default_slots[..]))
     }
 }
 

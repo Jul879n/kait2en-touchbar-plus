@@ -271,18 +271,17 @@ fn apply_control(control: Control, percent: u32) {
                 &["set-sink-volume", "@DEFAULT_SINK@", &value],
             )
         }
-        Control::Keyboard => Command::new("busctl")
-            .args([
-                "--user",
-                "set-property",
-                "org.gnome.SettingsDaemon.Power",
-                "/org/gnome/SettingsDaemon/Power",
-                "org.gnome.SettingsDaemon.Power.Keyboard",
-                "Brightness",
-                "i",
-                &percent.to_string(),
-            ])
-            .status(),
+        Control::Keyboard => {
+            // UPower works under any desktop; GNOME's settings daemon does not.
+            let result = crate::kbdlight::maximum_brightness().and_then(|max| {
+                let value = u64::from(max) * u64::from(percent) / 100;
+                crate::kbdlight::set_brightness(value as u32)
+            });
+            if let Err(error) = result {
+                eprintln!("kait2en-touchbar-plus: set {control:?}: {error:#}");
+            }
+            return;
+        }
         Control::Brightness => {
             if let Some(b) = mutter_backlight() {
                 // El serial cambia al reconfigurar monitores: se relee en cada escritura.

@@ -207,6 +207,21 @@ impl Display {
         self.shift = (dx, dy);
     }
 
+    /// The frame on the panel, pixel shift included, in logical orientation.
+    pub fn shown(&mut self) -> Result<Vec<u32>> {
+        let (width, height) = self.dimensions();
+        let (width, height) = (usize::from(width), usize::from(height));
+        let stride = self.card.get_framebuffer(self.framebuffer)?.pitch() as usize;
+        let mapping = self.map()?;
+        let source: &[u8] = mapping.as_ref();
+        Ok((0..width * height)
+            .map(|index| {
+                let offset = index % width * stride + (height - 1 - index / width) * 4;
+                u32::from_le_bytes([source[offset], source[offset + 1], source[offset + 2], source[offset + 3]])
+            })
+            .collect())
+    }
+
     pub fn present(&mut self, logical: &[u32], width: u16, height: u16) -> Result<()> {
         anyhow::ensure!(
             logical.len() == width as usize * height as usize,

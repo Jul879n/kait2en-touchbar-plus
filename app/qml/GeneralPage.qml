@@ -63,6 +63,8 @@ PageColumn {
         title: app.tt("Apariencia y gestos")
         RowBase {
             id: colorRow
+            // Only the classic look in one color takes it; the themes bring their own.
+            visible: Theme.look(app.get(page.cfg, "theme", "dms"), app.meta.dms) === null && app.get(page.cfg, "icon_color", "mono") !== "full"
             title: app.tt("Color de los íconos")
             property string hex: app.get(page.cfg, "key_color", "#dce6ff")
             Row {

@@ -43,6 +43,11 @@ pub fn set(setting: &str) {
     CURRENT.store(resolve(setting, &locale) as u8, Ordering::Relaxed);
 }
 
+/// Language code, as in `Name[es]=` of a desktop entry.
+pub fn code() -> &'static str {
+    if CURRENT.load(Ordering::Relaxed) == Lang::En as u8 { "en" } else { "es" }
+}
+
 pub fn t(msg: Msg) -> &'static str {
     let english = CURRENT.load(Ordering::Relaxed) == Lang::En as u8;
     match (msg, english) {

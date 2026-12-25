@@ -39,8 +39,8 @@ pub fn watch(bus: Bus) -> Result<()> {
     Ok(())
 }
 
-/// Whether GNOME shows notification banners (not "do not disturb"). Read
-/// through `gsettings`, at most once every two seconds.
+/// Whether the desktop shows notification banners (not "do not disturb"),
+/// asked at most once every two seconds.
 fn banners_on() -> bool {
     use std::{sync::Mutex, time::Instant};
     static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
@@ -50,12 +50,7 @@ fn banners_on() -> bool {
     {
         return on;
     }
-    let on = std::process::Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.notifications", "show-banners"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .is_none_or(|output| String::from_utf8_lossy(&output.stdout).trim() != "false");
+    let on = !crate::toggles::read(crate::layout::Toggle::Dnd);
     *last = Some((Instant::now(), on));
     on
 }
@@ -83,7 +78,7 @@ fn listen(bus: &Bus) -> Result<()> {
         let Ok((app, replaces_id, app_icon, summary, body, _, hints, _)) = message.body().deserialize::<NotifyArgs>() else {
             continue;
         };
-        // Banners switched off in GNOME's settings stay off here, but urgent
+        // Banners switched off in the desktop stay off here, but urgent
         // notices (urgency 2) still show.
         let urgency = hints
             .get("urgency")

@@ -35,12 +35,30 @@ QtObject {
         return fullColor && full[name] ? full[name] : glow
     }
 
+    // Colors of a bar theme for the preview; null is the classic look.
+    function look(theme, dms) {
+        if (theme === "macos")
+            return { key: "#2c2c2e", fg: "#ffffff", active: "#0a84ff", vivid: false }
+        if (theme === "vivid")
+            return { key: "#12151c", fg: "#dce6ff", active: "#4da3ff", vivid: true }
+        if (theme === "dms" && dms)
+            return { key: dms.key, fg: dms.fg, active: dms.active, vivid: false }
+        return null
+    }
+    function iconTint(look, name, fullColor) {
+        if (!look) return tint(name, fullColor)
+        return look.vivid ? (full[name] || look.fg) : look.fg
+    }
+    function keyColor(look, name) {
+        return look.vivid ? Qt.alpha(full[name] || look.fg, 0.24) : Qt.color(look.key)
+    }
+
     readonly property var chipIcons: ({
         "controls": "sliders-horizontal", "playback": "play", "brightness": "sun", "volume": "volume-2",
         "keyboard_light": "keyboard", "screenshot": "camera", "emoji": "smile", "windows": "app-window", "apps": "layout-grid",
         "pomodoro": "timer", "weather": "cloud-sun", "battery": "battery-full", "cpu": "cpu",
         "memory": "memory-stick", "temperature": "thermometer", "fan": "fan", "network": "arrow-down-up",
-        "next_event": "calendar", "clock": "clock", "now_playing": "play", "hilda": "smile"
+        "next_event": "calendar", "clock": "clock", "now_playing": "play", "hilda": "smile", "workspaces": "layout-grid"
     })
     readonly property var toggleIcons: ({
         "dnd": "bell-off", "night_light": "sun-moon", "caffeine": "coffee", "wifi": "wifi", "bluetooth": "bluetooth"
@@ -52,8 +70,20 @@ QtObject {
     })
     // Keys an item is made of: a span can't be narrower than that.
     readonly property var itemCells: ({ "playback": 3, "volume": 4, "brightness": 2, "keyboard_light": 2, "hilda": 2 })
-    function naturalCols(item) { return itemCols[item.type] || 2 }
-    function minCols(item) { return itemCells[item.type] || 1 }
+    // One column per existing workspace; a sample outside Hyprland.
+    property var workspaces: [1, 2, 3, 4]
+    property int activeWorkspace: 1
+    function naturalCols(item) { return item.type === "workspaces" ? workspaces.length : itemCols[item.type] || 2 }
+    function minCols(item) { return item.type === "workspaces" ? workspaces.length : itemCells[item.type] || 1 }
+    // The cells that fit in `cols`: like the daemon, the farthest from the active one go first.
+    function workspaceCells(cols) {
+        var ids = workspaces.slice()
+        while (ids.length > Math.max(1, cols)) {
+            if (Math.max(0, ids.indexOf(activeWorkspace)) * 2 >= ids.length) ids.shift()
+            else ids.pop()
+        }
+        return ids
+    }
     function colsOf(item) {
         var span = item.span ? item.span : naturalCols(item)
         return Math.max(minCols(item), Math.min(gridCols, span))

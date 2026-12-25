@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::fs;
+use std::{fs, ops::RangeInclusive};
 
-use ab_glyph::{Font, FontVec, OutlineCurve, VariableFont};
+use ab_glyph::{Font, FontVec, GlyphId, OutlineCurve, VariableFont};
 use anyhow::{Context, Result, anyhow};
 use input_linux::Key;
 use tiny_skia::{
@@ -14,6 +14,7 @@ use crate::{
     layout::{DialogTone, GRID_COLS, ItemKind, Slot, Toggle, TransientAction, TransientGlyph},
     lucide,
     policy::Mode,
+    theme::Palette,
     widgets::{self, NowPlayingView, PanelView, WidgetData},
 };
 
@@ -26,6 +27,8 @@ pub enum Action {
     Item(usize),
     /// Shuffle and repeat of the active player.
     Player(PlayerCmd),
+    /// Focus a Hyprland workspace (1 to 10).
+    Workspace(u8),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,6 +52,20 @@ enum Glyph {
     Widget(WidgetKind),
     /// Takes room but draws nothing.
     Blank,
+}
+
+impl Glyph {
+    /// Icon name that picks the hue of the key in the `vivid` theme.
+    fn hue_name(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Lucide(name) => name,
+            Self::Icon(Icon::Brightness(_)) => "sun",
+            Self::Icon(Icon::Keyboard(_)) => "keyboard",
+            Self::Icon(Icon::Previous | Icon::PlayPause | Icon::Next) => "play",
+            Self::Icon(Icon::Microphone | Icon::Mute | Icon::Volume(_)) => "volume-2",
+            _ => return None,
+        })
+    }
 }
 
 /// Items drawn as plain text and icons without a key outline, like the
@@ -80,6 +97,9 @@ pub struct LayoutCtx {
     /// Shuffle on and repeat mode (0 off, 1 playlist, 2 track) of the player.
     pub shuffle: bool,
     pub repeat: u8,
+    /// Existing Hyprland workspaces: bit 0 is workspace 1. Zero outside Hyprland.
+    pub workspaces: u16,
+    pub active_workspace: u8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -179,9 +199,9 @@ const NP_BAR_Y: f32 = 42.0;
 const NP_BAR_HEIGHT: f32 = 4.0;
 
 /// Left and right edge of the progress bar of the now playing widget.
-pub fn now_playing_bar(button: &Button, has_art: bool) -> (f32, f32) {
-    let left = f32::from(button.left) + if has_art { ART as f32 + 10.0 } else { 0.0 };
-    (left, f32::from(button.right))
+pub fn now_playing_bar(button: &Button, has_art: bool, inset: f32) -> (f32, f32) {
+    let left = f32::from(button.left) + inset + if has_art { ART as f32 + 10.0 } else { 0.0 };
+    (left, f32::from(button.right) - inset)
 }
 
 struct Cell {
@@ -270,6 +290,13 @@ pub(crate) fn natural_cols(kind: &ItemKind) -> u16 {
     item_cells(std::slice::from_ref(kind), &[Slot::default()], 0, &LayoutCtx::default())
         .first()
         .map_or(0, |(_, cells)| cells.iter().map(|cell| cell.cols).sum())
+}
+
+/// Columns a row takes with its slot spans applied.
+pub(crate) fn row_cols(items: &[ItemKind], slots: &[Slot], ctx: &LayoutCtx) -> u16 {
+    let mut groups = item_cells(items, slots, 0, ctx);
+    item_cols(&mut groups, slots);
+    groups.iter().flat_map(|(_, cells)| cells).map(|cell| cell.cols).sum()
 }
 
 /// The cells of every visible item, with the item's index. `base` offsets
@@ -384,6 +411,22 @@ fn item_cells(items: &[ItemKind], slots: &[Slot], base: usize, ctx: &LayoutCtx) 
                 }
                 vec![cell]
             }
+            ItemKind::Workspaces => {
+                if ctx.workspaces == 0 {
+                    continue;
+                }
+                const LABELS: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+                (1..=10u8)
+                    .zip(LABELS)
+                    .filter(|(id, _)| ctx.workspaces & (1 << (id - 1)) != 0)
+                    .map(|(id, label)| Cell {
+                        cols: 1,
+                        glyph: Glyph::Text(label),
+                        action: Action::Workspace(id),
+                        on: id == ctx.active_workspace,
+                    })
+                    .collect()
+            }
             ItemKind::Spacer => vec![Cell {
                     cols: 2,
                     glyph: Glyph::Blank,
@@ -412,6 +455,25 @@ fn item_cells(items: &[ItemKind], slots: &[Slot], base: usize, ctx: &LayoutCtx) 
         groups.push((index, cells));
     }
     groups
+}
+
+/// Removes the workspace cell farthest from the active one, which always stays.
+fn drop_workspace(groups: &mut [(usize, Vec<Cell>)]) -> bool {
+    let Some((_, cells)) = groups
+        .iter_mut()
+        .find(|(_, cells)| cells.len() > 1 && matches!(cells[0].action, Action::Workspace(_)))
+    else {
+        return false;
+    };
+    let active = cells.iter().position(|cell| cell.on).unwrap_or(0);
+    cells.remove(if active * 2 >= cells.len() { 0 } else { cells.len() - 1 });
+    true
+}
+
+/// Whether two rows have the same keys in the same places, lit or not.
+pub(crate) fn same_keys(a: &[Button], b: &[Button]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| (a.left, a.right, a.action) == (b.left, b.right, b.action))
 }
 
 /// Columns each item takes, by item index: the slot's span
@@ -614,7 +676,7 @@ impl Layout {
                 placed.push(Button {
                     left,
                     right,
-                    glyph: Glyph::Text(label),
+                    glyph: if label.ends_with(".svg") { Glyph::Lucide(label) } else { Glyph::Text(label) },
                     action: Action::Custom(index),
                     on: false,
                 });
@@ -704,27 +766,53 @@ impl Layout {
         // previous one; the control strip defaults to flush right.
         let mut zone_groups = item_cells(app, app_slots, 0, ctx);
         item_cols(&mut zone_groups, app_slots);
-        let zone_starts = item_starts(&zone_groups, app_slots, 0);
-        let zone_end = zone_groups
-            .iter()
-            .zip(&zone_starts)
-            .map(|((_, cells), at)| at + cells.iter().map(|cell| cell.cols).sum::<u16>())
-            .max()
-            .unwrap_or(0);
         let mut strip_groups = item_cells(strip, strip_slots, app.len(), ctx);
         item_cols(&mut strip_groups, strip_slots);
-        let strip_cols: u16 = strip_groups.iter().flat_map(|(_, cells)| cells).map(|cell| cell.cols).sum();
-        let strip_first = strip_col.unwrap_or_else(|| GRID_COLS.saturating_sub(strip_cols)).max(zone_end);
-        let strip_starts = item_starts(&strip_groups, strip_slots, strip_first);
-        let strip_end = strip_groups
-            .iter()
-            .zip(&strip_starts)
-            .map(|((_, cells), at)| at + cells.iter().map(|cell| cell.cols).sum::<u16>())
-            .max()
-            .unwrap_or(0);
-        // Too many items squeeze the columns instead of overlapping.
-        let columns = GRID_COLS.max(zone_end).max(strip_end);
-
+        // Workspaces always open the row, wherever they were configured.
+        let is_workspaces =
+            |(_, cells): &(usize, Vec<Cell>)| matches!(cells.first().map(|cell| cell.action), Some(Action::Workspace(_)));
+        let strip_had_workspaces = strip_groups.iter().any(is_workspaces);
+        let mut lead_groups: Vec<_> = strip_groups.extract_if(.., |group| is_workspaces(group)).collect();
+        lead_groups.extend(zone_groups.extract_if(.., |group| is_workspaces(group)));
+        let (lead, zone_starts, mut strip_first, mut strip_starts, columns) = loop {
+            let lead: u16 = lead_groups.iter().flat_map(|(_, cells)| cells).map(|cell| cell.cols).sum();
+            let zone_starts = item_starts(&zone_groups, app_slots, lead);
+            let zone_end = zone_groups
+                .iter()
+                .zip(&zone_starts)
+                .map(|((_, cells), at)| at + cells.iter().map(|cell| cell.cols).sum::<u16>())
+                .max()
+                .unwrap_or(lead);
+            let strip_cols: u16 = strip_groups.iter().flat_map(|(_, cells)| cells).map(|cell| cell.cols).sum();
+            let strip_first = strip_col.unwrap_or_else(|| GRID_COLS.saturating_sub(strip_cols)).max(zone_end);
+            let strip_starts = item_starts(&strip_groups, strip_slots, strip_first);
+            let strip_end = strip_groups
+                .iter()
+                .zip(&strip_starts)
+                .map(|((_, cells), at)| at + cells.iter().map(|cell| cell.cols).sum::<u16>())
+                .max()
+                .unwrap_or(0);
+            // Workspaces give up cells first; past that, too many items
+            // squeeze the columns instead of overlapping.
+            let columns = GRID_COLS.max(zone_end).max(strip_end);
+            if columns > GRID_COLS && drop_workspace(&mut lead_groups) {
+                continue;
+            }
+            break (lead, zone_starts, strip_first, strip_starts, columns);
+        };
+        // The columns the workspaces left behind stay with the app zone, so the
+        // rest of their strip moves to the right edge.
+        if strip_had_workspaces {
+            let end = strip_groups
+                .iter()
+                .zip(&strip_starts)
+                .map(|((_, cells), at)| at + cells.iter().map(|cell| cell.cols).sum::<u16>())
+                .max()
+                .unwrap_or(columns);
+            let slack = columns.saturating_sub(end);
+            strip_first += slack;
+            strip_starts.iter_mut().for_each(|at| *at += slack);
+        }
         let pitch = f32::from(edge.saturating_sub(start) + KEY_GAP) / f32::from(columns);
         let x = |column: u16| f32::from(start) + pitch * f32::from(column);
         let span = |from: u16, cols: u16| {
@@ -735,7 +823,9 @@ impl Layout {
             None => strip_starts.first().map(|at| span(*at, 1).0),
         };
         let zone_limit = strip_left.map_or(edge, |left| left.saturating_sub(GROUP_GAP));
-        for (groups, starts) in [(zone_groups, zone_starts), (strip_groups, strip_starts)] {
+        let lead_starts = item_starts(&lead_groups, &[], 0);
+        let zone_left = x(lead).round() as u16;
+        for (groups, starts) in [(lead_groups, lead_starts), (zone_groups, zone_starts), (strip_groups, strip_starts)] {
             for ((_, cells), at) in groups.into_iter().zip(starts) {
                 let mut column = at;
                 for cell in cells {
@@ -747,7 +837,7 @@ impl Layout {
         }
         Self {
             buttons,
-            zone: (start, zone_limit),
+            zone: (zone_left, zone_limit),
         }
     }
 
@@ -784,6 +874,49 @@ const FONT_PATHS: [&str; 3] = [
     "/usr/share/fonts/abattis-cantarell-vf-fonts/Cantarell-VF.otf",
 ];
 const FONT_WEIGHT: f32 = 500.0;
+
+struct Fallback {
+    path: &'static str,
+    /// Face in a font collection.
+    index: u32,
+    ranges: &'static [RangeInclusive<char>],
+}
+
+const FALLBACKS: [Fallback; 4] = [
+    // Japanese is the first face of the collection. Its Han, kana and Hangul
+    // syllables cover Chinese and Korean titles as well.
+    Fallback {
+        path: "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc",
+        index: 0,
+        ranges: &[
+            '\u{2e80}'..='\u{2fdf}',
+            '\u{3000}'..='\u{30ff}',
+            '\u{3100}'..='\u{318f}',
+            '\u{31f0}'..='\u{4dbf}',
+            '\u{4e00}'..='\u{9fff}',
+            '\u{ac00}'..='\u{d7af}',
+            '\u{f900}'..='\u{faff}',
+            '\u{fe30}'..='\u{fe4f}',
+            '\u{ff00}'..='\u{ffef}',
+            '\u{20000}'..='\u{3134f}',
+        ],
+    },
+    Fallback {
+        path: "/usr/share/fonts/google-noto-vf/NotoSansArmenian[wght].ttf",
+        index: 0,
+        ranges: &['\u{530}'..='\u{58f}', '\u{fb13}'..='\u{fb17}'],
+    },
+    Fallback {
+        path: "/usr/share/fonts/google-noto-vf/NotoSansGeorgian[wght].ttf",
+        index: 0,
+        ranges: &['\u{10a0}'..='\u{10ff}', '\u{1c90}'..='\u{1cbf}', '\u{2d00}'..='\u{2d2f}'],
+    },
+    Fallback {
+        path: "/usr/share/fonts/google-noto-vf/NotoSansEthiopic[wght].ttf",
+        index: 0,
+        ranges: &['\u{1200}'..='\u{139f}', '\u{2d80}'..='\u{2ddf}', '\u{ab00}'..='\u{ab2f}'],
+    },
+];
 /// Emphasis in the Touch ID prompt ("**Unlock** with Touch ID").
 const STRONG_WEIGHT: f32 = 700.0;
 const TRACK_FONT_SIZE: f32 = 24.0;
@@ -821,7 +954,9 @@ pub struct Canvas {
     pub height: u16,
     pub pixels: Vec<u32>,
     pixmap: Pixmap,
-    font: FontVec,
+    fonts: Fonts,
+    /// `None` is the classic outline look.
+    theme: Option<Palette>,
     /// The configured key color at full intensity.
     base: Rgb,
     /// `base` dimmed to the current key level.
@@ -849,6 +984,12 @@ impl Rgb {
         Self(channel(self.0), channel(self.1), channel(self.2))
     }
 
+    /// `percent` of the way to `other`.
+    fn mix(self, other: Self, percent: u32) -> Self {
+        let channel = |a: u8, b: u8| ((u32::from(a) * (100 - percent) + u32::from(b) * percent) / 100) as u8;
+        Self(channel(self.0, other.0), channel(self.1, other.1), channel(self.2, other.2))
+    }
+
     fn paint(self) -> Paint<'static> {
         let mut paint = Paint::default();
         paint.set_color_rgba8(self.0, self.1, self.2, 255);
@@ -861,17 +1002,28 @@ const BLACK: Rgb = Rgb(0, 0, 0);
 
 /// Color of a Lucide icon in full-color mode, at the current key level.
 fn full_tint(name: &str, level: Rgb, base: Rgb) -> Rgb {
-    let hue = match name {
-        "volume-2" | "bluetooth" | "bluetooth-off" | "sliders-horizontal" | "wifi" | "wifi-off" => Rgb(0x4d, 0xa3, 0xff),
+    hue_of(name).map_or(level, |hue| at_level(hue, level, base))
+}
+
+/// Must match `full` in the app's Theme.qml.
+fn hue_of(name: &str) -> Option<Rgb> {
+    Some(match name {
+        "volume-2" | "bluetooth" | "bluetooth-off" | "sliders-horizontal" | "wifi" | "wifi-off" | "clock" => Rgb(0x4d, 0xa3, 0xff),
         "sun" | "sun-moon" | "coffee" | "cloud-sun" | "keyboard" | "moon" => Rgb(0xff, 0xc8, 0x3d),
         "play" | "pause" | "timer" => Rgb(0xff, 0x9f, 0x45),
         "battery-full" | "battery-medium" | "battery-charging" | "check" | "thumbs-up" => Rgb(0x4c, 0xd9, 0x64),
         "camera" | "smile" | "laugh" | "heart" | "flame" | "party-popper" | "thermometer" | "battery-low" => Rgb(0xff, 0x6b, 0x81),
         "bell-off" | "calendar" | "app-window" | "cpu" | "memory-stick" => Rgb(0xb8, 0x8c, 0xff),
         "cloud" | "cloud-fog" | "cloud-drizzle" | "cloud-rain" | "cloud-snow" | "cloud-lightning" | "fan" | "arrow-down-up" => Rgb(0x7f, 0xd4, 0xff),
-        _ => return level,
-    };
-    at_level(hue, level, base)
+        _ => return None,
+    })
+}
+
+/// Dark or white text over a solid theme color.
+fn contrast(color: u32) -> u32 {
+    let Rgb(r, g, b) = Rgb::from_u32(color);
+    let lightness = (u16::from(r.max(g).max(b)) + u16::from(r.min(g).min(b))) / 2;
+    if lightness > 153 { 0x101216 } else { 0xffffff }
 }
 
 /// `hue` dimmed like the key color `level` is dimmed from `base`.
@@ -889,7 +1041,8 @@ impl Canvas {
             height,
             pixels: vec![0; width as usize * height as usize],
             pixmap,
-            font: load_font()?,
+            fonts: Fonts::new(load_font()?),
+            theme: None,
             base: Rgb::from_u32(key_color),
             color: Rgb::from_u32(key_color),
             full_color: false,
@@ -909,6 +1062,31 @@ impl Canvas {
         } else {
             self.color
         }
+    }
+
+    /// Applies a theme; without one the key color is `fallback`.
+    pub fn set_palette(&mut self, palette: Option<Palette>, fallback: u32) {
+        let level = self.level_percent();
+        self.theme = palette;
+        self.base = Rgb::from_u32(palette.map_or(fallback, |palette| palette.fg));
+        self.color = self.base.scale(level);
+        if let Some(palette) = palette {
+            self.full_color = palette.vivid;
+        }
+    }
+
+    /// Room between the now playing content and the edge of its filled key.
+    pub fn now_playing_inset(&self) -> f32 {
+        if self.theme.is_some() { 10.0 } else { 0.0 }
+    }
+
+    pub fn vivid(&self) -> bool {
+        self.theme.is_some_and(|palette| palette.vivid)
+    }
+
+    fn level_percent(&self) -> u32 {
+        let max = |color: Rgb| u32::from(color.0.max(color.1).max(color.2));
+        max(self.color) * 100 / max(self.base).max(1)
     }
 
     /// Dims everything drawn in the key color, in percent of full intensity.
@@ -967,11 +1145,14 @@ impl Canvas {
         }
         if kind == WidgetKind::NowPlaying {
             if let Some(view) = &data.now_playing {
+                self.widget_key(button.left, button.right, Some("play"));
                 self.now_playing(button, view);
             }
             return;
         }
         let (icon, text) = widgets::view(kind, data);
+        let name = icon.or((kind == WidgetKind::Clock).then_some("clock"));
+        self.widget_key(button.left, button.right, name);
         let cy = f32::from(self.height) / 2.0;
         let size = 22.0;
         let text_width = self.text_width(&text, size);
@@ -987,6 +1168,15 @@ impl Canvas {
             self.color = saved;
         }
         self.center_text(left + icon_slot + gap + text_width / 2.0, cy, &text, size, self.color);
+    }
+
+    /// Widgets sit on a key only in the themes that fill their keys.
+    fn widget_key(&mut self, left: u16, right: u16, name: Option<&str>) {
+        if let Some(palette) = self.theme {
+            let fill = self.key_fill(palette, name);
+            let bottom = f32::from(self.height) - KEY_INSET;
+            self.fill(&rounded_rect(f32::from(left), KEY_INSET, f32::from(right), bottom, KEY_RADIUS), fill);
+        }
     }
 
     /// The sliders that replace the app zone while the controls are open.
@@ -1011,7 +1201,14 @@ impl Canvas {
             let height = f32::from(self.height);
             for (part, (l, r), glyph) in [(PanelPart::Minus, geom.minus, "minus"), (PanelPart::Plus, geom.plus, "plus")] {
                 let down = panel.pressed == Some((index, part));
-                self.fill(&rounded_rect(l, 6.0, r, height - 6.0, KEY_RADIUS), color.scale(if down { 40 } else { 16 }));
+                let fill = match self.theme {
+                    Some(palette) => {
+                        let fill = self.key_fill(palette, Some(row.icon)).scale(dim);
+                        if down { fill.mix(color, 25) } else { fill }
+                    }
+                    None => color.scale(if down { 40 } else { 16 }),
+                };
+                self.fill(&rounded_rect(l, 6.0, r, height - 6.0, KEY_RADIUS), fill);
                 if let Some(shapes) = lucide::shapes(glyph) {
                     let saved = self.color;
                     self.color = color;
@@ -1034,13 +1231,15 @@ impl Canvas {
 
     /// Cover, `Artist - Title`, progress bar and the optional visualizer.
     fn now_playing(&mut self, button: &Button, view: &NowPlayingView) {
-        let (left, right) = (f32::from(button.left), f32::from(button.right));
+        let inset = self.now_playing_inset();
         let height = f32::from(self.height);
-        let (text_left, _) = now_playing_bar(button, view.art.is_some());
+        let left = f32::from(button.left) + inset;
+        let (text_left, right) = now_playing_bar(button, view.art.is_some(), inset);
         if let Some(art) = &view.art {
             self.draw_art(left as usize, ((height - ART as f32) / 2.0) as usize, art);
         }
-        let viz = if view.bars.is_some() { 35.0 } else { 0.0 };
+        let count = if self.vivid() { 9 } else { 5 };
+        let viz = if view.bars.is_some() { count as f32 * 6.0 + 5.0 } else { 0.0 };
         let line = self.fit_ascii(&view.line, NP_FONT_SIZE, right - text_left - viz, FONT_WEIGHT);
         let baseline = (NP_LINE_Y + self.cap_height(NP_FONT_SIZE) / 2.0).round();
         let mut path = PathBuilder::new();
@@ -1055,8 +1254,8 @@ impl Canvas {
             self.fill(&rounded_rect(text_left, top, text_left + filled, bottom, 2.0), self.color);
         }
         if let Some(bars) = view.bars {
-            for (index, bar) in bars.iter().enumerate() {
-                let x = right - 27.0 + index as f32 * 6.0;
+            for (index, bar) in bars.iter().take(count).enumerate() {
+                let x = right - (count as f32 * 6.0 - 3.0) + index as f32 * 6.0;
                 let half = f32::from((*bar).max(2)) / 2.0;
                 self.fill(
                     &rounded_rect(x, NP_LINE_Y - half, x + 3.0, NP_LINE_Y + half, 1.5),
@@ -1082,10 +1281,28 @@ impl Canvas {
         self.blit_rgba(left, top, SIZE, &pixels);
     }
 
+    /// The user's SVG, painted in the current color through its alpha.
+    fn draw_user_icon(&mut self, cx: f32, cy: f32, name: &'static str) {
+        let pixels = self
+            .app_icons
+            .entry(name)
+            .or_insert_with(|| crate::apps::load_user_icon(name).map(Into::into))
+            .clone();
+        let Some(pixels) = pixels else { return };
+        let size = crate::apps::USER_ICON_SIZE;
+        let (left, top) = ((cx - size as f32 / 2.0) as i32, (cy - size as f32 / 2.0) as i32);
+        let color = self.color;
+        self.blit(left, top, size, &pixels, Some(color));
+    }
+
     /// Straight RGBA pixels of the given width over the canvas, dimmed with the key level.
     fn blit_rgba(&mut self, left: i32, top: i32, size: u32, pixels: &[u8]) {
-        let level = u32::from(self.color.0.max(self.color.1).max(self.color.2)) * 100
-            / u32::from(self.base.0.max(self.base.1).max(self.base.2)).max(1);
+        self.blit(left, top, size, pixels, None);
+    }
+
+    /// Like `blit_rgba`; with `tint` only the alpha of the image is used.
+    fn blit(&mut self, left: i32, top: i32, size: u32, pixels: &[u8], tint: Option<Rgb>) {
+        let level = self.level_percent();
         let width = self.width as i32;
         let target = self.pixmap.pixels_mut();
         for (index, rgba) in pixels.as_chunks::<4>().0.iter().enumerate() {
@@ -1093,15 +1310,20 @@ impl Canvas {
             if x < 0 || y < 0 || x >= width || y >= i32::from(self.height) || rgba[3] == 0 {
                 continue;
             }
-            let shade = |c: u8| (u32::from(c) * u32::from(rgba[3]) * level / (255 * 100)) as u8;
+            let alpha = u32::from(rgba[3]);
+            let shade = |c: u8| (u32::from(c) * alpha * level / (255 * 100)) as u8;
+            let color = match tint {
+                Some(Rgb(r, g, b)) => [r, g, b].map(|c| (u32::from(c) * alpha / 255) as u8),
+                None => [shade(rgba[0]), shade(rgba[1]), shade(rgba[2])],
+            };
             // Over what is already there: a tinted key keeps its tint at the edges.
             let below = target[(y * width + x) as usize];
             let keep = 255 - u32::from(rgba[3]);
             let over = |new: u8, old: u8| (u32::from(new) + u32::from(old) * keep / 255).min(255) as u8;
             if let Some(pixel) = tiny_skia::PremultipliedColorU8::from_rgba(
-                over(shade(rgba[0]), below.red()),
-                over(shade(rgba[1]), below.green()),
-                over(shade(rgba[2]), below.blue()),
+                over(color[0], below.red()),
+                over(color[1], below.green()),
+                over(color[2], below.blue()),
                 255,
             ) {
                 target[(y * width + x) as usize] = pixel;
@@ -1333,15 +1555,18 @@ impl Canvas {
     fn button(&mut self, button: &Button, active: bool) {
         let top = KEY_INSET;
         let bottom = f32::from(self.height) - KEY_INSET;
-        let cy = f32::from(self.height) / 2.0;
         let (left, right) = (f32::from(button.left), f32::from(button.right));
-        let active = active || button.on;
         if let Glyph::Hw { label, icon, hue } = button.glyph
             && self.key_style != 'A'
         {
-            self.hw_key(left, right, label, icon, hue, active);
+            self.hw_key(left, right, label, icon, hue, active || button.on);
             return;
         }
+        if let Some(palette) = self.theme {
+            self.themed_key(palette, button, active);
+            return;
+        }
+        let active = active || button.on;
         // Dialog keys: accent and destructive ones get their own color in full
         // color; in monochrome they share the key color and only the title dims.
         let tone = match button.glyph {
@@ -1383,6 +1608,65 @@ impl Canvas {
                 KEY_OUTLINE,
             );
         }
+        self.key_content(button, background, hue, self.full_color);
+    }
+
+    /// Filled key without outline; only what is on or highlighted takes the
+    /// accent color.
+    fn themed_key(&mut self, palette: Palette, button: &Button, pressed: bool) {
+        let tone = match button.glyph {
+            Glyph::Tone(_, tone) => Some(tone),
+            _ => None,
+        };
+        let solid = match tone {
+            Some(DialogTone::Danger) => Some(palette.danger),
+            Some(DialogTone::Accent) => Some(palette.active),
+            _ => button.on.then_some(palette.active),
+        };
+        let name = button.glyph.hue_name();
+        let full = self.color;
+        let mut background = match (tone, solid) {
+            (Some(DialogTone::Title), _) => BLACK,
+            (_, Some(solid)) => self.themed(solid),
+            _ => self.key_fill(palette, name),
+        };
+        if pressed {
+            background = background.mix(full, 25);
+        }
+        let (left, right) = (f32::from(button.left), f32::from(button.right));
+        let bottom = f32::from(self.height) - KEY_INSET;
+        self.fill(&rounded_rect(left, KEY_INSET, right, bottom, KEY_RADIUS), background);
+        let content = match solid {
+            Some(solid) => self.themed(contrast(solid)),
+            None if tone == Some(DialogTone::Title) => full.scale(65),
+            None if palette.vivid => name.map_or(full, |name| full_tint(name, full, self.base)),
+            None => full,
+        };
+        // App icons keep their colors: they are dimmed from the key level.
+        if !matches!(button.glyph, Glyph::App(_)) {
+            self.color = content;
+        }
+        self.key_content(button, background, content, false);
+        self.color = full;
+    }
+
+    /// Background of an idle themed key.
+    fn key_fill(&self, palette: Palette, name: Option<&str>) -> Rgb {
+        if palette.vivid {
+            name.and_then(hue_of).map_or(self.color, |hue| at_level(hue, self.color, self.base)).scale(24)
+        } else {
+            self.themed(palette.key)
+        }
+    }
+
+    /// A theme color at the current key level.
+    fn themed(&self, color: u32) -> Rgb {
+        at_level(Rgb::from_u32(color), self.color, self.base)
+    }
+
+    fn key_content(&mut self, button: &Button, background: Rgb, hue: Rgb, full_color: bool) {
+        let cy = f32::from(self.height) / 2.0;
+        let (left, right) = (f32::from(button.left), f32::from(button.right));
         let cx = (left + right) / 2.0;
         match button.glyph {
             Glyph::Text(text) | Glyph::Hw { label: text, .. } => {
@@ -1394,10 +1678,11 @@ impl Canvas {
                 self.center_text(cx, cy, &text, KEY_FONT_SIZE, hue);
             }
             Glyph::Icon(icon) => self.icon(cx, cy, icon, background),
+            Glyph::Lucide(name) if name.ends_with(".svg") => self.draw_user_icon(cx, cy, name),
             Glyph::Lucide(name) => {
                 if let Some(shapes) = lucide::shapes(name) {
                     let saved = self.color;
-                    if self.full_color {
+                    if full_color {
                         self.color = full_tint(name, saved, self.base);
                     }
                     self.shapes_sized(cx, cy, shapes, background, 1.0);
@@ -1408,7 +1693,6 @@ impl Canvas {
             Glyph::Widget(_) | Glyph::Blank => {}
         }
     }
-
 
     /// Hardware key in one of the color styles (B tinted, C solid, D neon).
     fn hw_key(&mut self, left: f32, right: f32, label: &str, icon: Option<&str>, hue: u32, active: bool) {
@@ -1558,32 +1842,35 @@ impl Canvas {
         }
     }
 
-    fn text_width(&self, text: &str, size: f32) -> f32 {
-        let scale = size / self.font.units_per_em().unwrap_or(1000.0);
+    fn text_width(&mut self, text: &str, size: f32) -> f32 {
         let mut width = 0.0;
         let mut previous = None;
         for character in text.chars() {
-            let id = self.font.glyph_id(character);
-            if let Some(previous) = previous {
-                width += self.font.kern_unscaled(previous, id) * scale;
+            let (slot, id) = self.fonts.glyph(character);
+            let font = self.fonts.font(slot);
+            let scale = size / font.units_per_em().unwrap_or(1000.0);
+            if let Some((previous_slot, previous)) = previous
+                && previous_slot == slot
+            {
+                width += font.kern_unscaled(previous, id) * scale;
             }
-            width += self.font.h_advance_unscaled(id) * scale;
-            previous = Some(id);
+            width += font.h_advance_unscaled(id) * scale;
+            previous = Some((slot, id));
         }
         width
     }
 
     fn cap_height(&self, size: f32) -> f32 {
-        let scale = size / self.font.units_per_em().unwrap_or(1000.0);
-        self.font
-            .outline(self.font.glyph_id('H'))
+        let font = &self.fonts.primary;
+        let scale = size / font.units_per_em().unwrap_or(1000.0);
+        font.outline(font.glyph_id('H'))
             .map_or(size * 0.7, |outline| outline.bounds.height().abs() * scale)
     }
 
     fn text_width_at(&mut self, text: &str, size: f32, weight: f32) -> f32 {
-        self.font.set_variation(b"wght", weight);
+        self.fonts.set_weight(weight);
         let width = self.text_width(text, size);
-        self.font.set_variation(b"wght", FONT_WEIGHT);
+        self.fonts.set_weight(FONT_WEIGHT);
         width
     }
 
@@ -1608,15 +1895,18 @@ impl Canvas {
         size: f32,
         weight: f32,
     ) -> f32 {
-        self.font.set_variation(b"wght", weight);
-        let scale = size / self.font.units_per_em().unwrap_or(1000.0);
+        self.fonts.set_weight(weight);
         let mut previous = None;
         for character in text.chars() {
-            let id = self.font.glyph_id(character);
-            if let Some(previous) = previous {
-                x += self.font.kern_unscaled(previous, id) * scale;
+            let (slot, id) = self.fonts.glyph(character);
+            let font = self.fonts.font(slot);
+            let scale = size / font.units_per_em().unwrap_or(1000.0);
+            if let Some((previous_slot, previous)) = previous
+                && previous_slot == slot
+            {
+                x += font.kern_unscaled(previous, id) * scale;
             }
-            if let Some(outline) = self.font.outline(id) {
+            if let Some(outline) = font.outline(id) {
                 let point = |p: ab_glyph::Point| (x + p.x * scale, baseline - p.y * scale);
                 let mut last = None;
                 for curve in outline.curves {
@@ -1648,11 +1938,90 @@ impl Canvas {
                     });
                 }
             }
-            x += self.font.h_advance_unscaled(id) * scale;
-            previous = Some(id);
+            x += font.h_advance_unscaled(id) * scale;
+            previous = Some((slot, id));
         }
-        self.font.set_variation(b"wght", FONT_WEIGHT);
+        self.fonts.set_weight(FONT_WEIGHT);
         x
+    }
+}
+
+/// The main font plus the fallbacks, each loaded on the first character
+/// from its ranges.
+struct Fonts {
+    primary: FontVec,
+    /// One entry per `FALLBACKS` item: `None` until first needed, then the
+    /// font or `None` when it could not be loaded.
+    fallbacks: Vec<Option<Option<FontVec>>>,
+    weight: f32,
+}
+
+impl Fonts {
+    fn new(primary: FontVec) -> Self {
+        Self {
+            primary,
+            fallbacks: FALLBACKS.iter().map(|_| None).collect(),
+            weight: FONT_WEIGHT,
+        }
+    }
+
+    fn set_weight(&mut self, weight: f32) {
+        self.weight = weight;
+        self.primary.set_variation(b"wght", weight);
+        for font in self.fallbacks.iter_mut().flatten().flatten() {
+            font.set_variation(b"wght", weight);
+        }
+    }
+
+    /// The font slot (0 the main font, then the fallbacks) and glyph that
+    /// draw `character`. Without a fallback glyph the main font's missing
+    /// glyph box stays.
+    fn glyph(&mut self, character: char) -> (usize, GlyphId) {
+        let id = self.primary.glyph_id(character);
+        if id.0 != 0 {
+            return (0, id);
+        }
+        let Some(index) = FALLBACKS
+            .iter()
+            .position(|fallback| fallback.ranges.iter().any(|range| range.contains(&character)))
+        else {
+            return (0, id);
+        };
+        let weight = self.weight;
+        let slot = self.fallbacks[index].get_or_insert_with(|| load_fallback(&FALLBACKS[index], weight));
+        match slot {
+            Some(font) => match font.glyph_id(character) {
+                GlyphId(0) => (0, id),
+                fallback_id => (index + 1, fallback_id),
+            },
+            None => (0, id),
+        }
+    }
+
+    fn font(&self, slot: usize) -> &FontVec {
+        match slot {
+            0 => &self.primary,
+            _ => self.fallbacks[slot - 1]
+                .as_ref()
+                .and_then(Option::as_ref)
+                .unwrap_or(&self.primary),
+        }
+    }
+}
+
+fn load_fallback(fallback: &Fallback, weight: f32) -> Option<FontVec> {
+    let loaded = fs::read(fallback.path)
+        .context("read")
+        .and_then(|data| FontVec::try_from_vec_and_index(data, fallback.index).context("parse"));
+    match loaded {
+        Ok(mut font) => {
+            font.set_variation(b"wght", weight);
+            Some(font)
+        }
+        Err(error) => {
+            eprintln!("kait2en-touchbar-plus: fallback font {}: {error:#}", fallback.path);
+            None
+        }
     }
 }
 
@@ -1868,6 +2237,93 @@ fn rounded_rect(left: f32, top: f32, right: f32, bottom: f32, radius: f32) -> Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cjk_and_armenian_come_from_fallback_fonts() {
+        let mut fonts = Fonts::new(load_font().unwrap());
+        for (character, fallback) in [('\u{65e5}', 1), ('\u{531}', 2)] {
+            let (slot, id) = fonts.glyph(character);
+            assert_eq!(slot, fallback, "{character}");
+            assert_ne!(id.0, 0);
+        }
+        assert_eq!(fonts.glyph('a').0, 0);
+    }
+
+    #[test]
+    fn themed_keys_are_filled_and_active_ones_take_the_accent() {
+        let mut canvas = Canvas::new(2008, 60, 0x00dce6ff).unwrap();
+        canvas.set_palette(Palette::load("macos"), 0x00dce6ff);
+        let ctx = LayoutCtx { workspaces: 0b11, active_workspace: 2, ..LayoutCtx::default() };
+        let layout = Layout::from_items(&[], &[ItemKind::Workspaces], 2008, true, &ctx);
+        canvas.keys(&layout, None);
+        let at = |canvas: &Canvas, index: usize| canvas.pixels[5 * 2008 + usize::from(layout.buttons[index].left) + 12];
+        assert_eq!(at(&canvas, 0), 0x2c2c2e);
+        assert_eq!(at(&canvas, 1), 0x0a84ff);
+        canvas.set_level(50);
+        canvas.keys(&layout, None);
+        assert_eq!(at(&canvas, 0), 0x151516);
+    }
+
+    #[test]
+    fn workspaces_draw_one_cell_each_without_overlap() {
+        let items = [ItemKind::Workspaces, ItemKind::Clock];
+        let ctx = LayoutCtx { workspaces: 0b10_0000_0101, active_workspace: 3, ..LayoutCtx::default() };
+        let layout = Layout::from_items(&[], &items, 2170, true, &ctx);
+        let cells: Vec<_> = layout.buttons.iter().take(3).map(|button| (button.action, button.on)).collect();
+        assert_eq!(cells, [(Action::Workspace(1), false), (Action::Workspace(3), true), (Action::Workspace(10), false)]);
+        assert!(layout.buttons.windows(2).all(|pair| pair[0].right < pair[1].left));
+        assert_eq!(row_cols(&items, &[], &ctx), 5);
+        assert_eq!(row_cols(&items, &[], &LayoutCtx::default()), 2);
+    }
+
+    #[test]
+    fn workspaces_shrink_to_the_free_columns_keeping_the_active_one() {
+        let items = [ItemKind::Workspaces];
+        let strip = [ItemKind::Volume, ItemKind::Brightness, ItemKind::Clock];
+        let free = GRID_COLS - row_cols(&strip, &[], &LayoutCtx::default());
+        for active in [1, 6, 10] {
+            let ctx = LayoutCtx { workspaces: 0x3ff, active_workspace: active, ..LayoutCtx::default() };
+            let spacers = vec![ItemKind::Spacer; usize::from((free - 4) / 2)];
+            let zone: Vec<_> = spacers.iter().chain(&items).cloned().collect();
+            let layout = Layout::from_items(&zone, &strip, 2008, true, &ctx);
+            let shown: Vec<_> = layout
+                .buttons
+                .iter()
+                .filter(|button| matches!(button.action, Action::Workspace(_)))
+                .collect();
+            assert_eq!(shown.len(), usize::from(free) - spacers.len() * 2);
+            assert!(shown.iter().any(|button| button.action == Action::Workspace(active) && button.on));
+        }
+    }
+
+    #[test]
+    fn workspaces_open_the_row_and_the_strip_stays_flush_right() {
+        let ctx = LayoutCtx { workspaces: 0b111, active_workspace: 1, ..LayoutCtx::default() };
+        let layout = Layout::from_placed(
+            &[],
+            &[],
+            &[ItemKind::Clock, ItemKind::Workspaces],
+            &[Slot { col: Some(12), span: Some(4) }, Slot { col: Some(21), span: None }],
+            Some(11),
+            2008,
+            true,
+            &ctx,
+        );
+        assert_eq!(layout.buttons[0].action, Action::Workspace(1));
+        assert_eq!(layout.buttons[0].left, KEY_GAP);
+        assert_eq!(layout.buttons.last().unwrap().right, 2008 - KEY_GAP);
+    }
+
+    #[test]
+    fn same_keys_ignores_highlight_but_not_new_keys() {
+        let row = |workspaces, active_workspace| {
+            let ctx = LayoutCtx { workspaces, active_workspace, ..LayoutCtx::default() };
+            Layout::from_items(&[], &[ItemKind::Workspaces], 2008, true, &ctx)
+        };
+        assert!(same_keys(&row(0b11, 1).buttons, &row(0b11, 2).buttons));
+        assert!(!same_keys(&row(0b11, 1).buttons, &row(0b101, 1).buttons));
+        assert!(!same_keys(&row(0b11, 1).buttons, &row(0b111, 1).buttons));
+    }
 
     #[test]
     fn layouts_have_no_overlapping_buttons() {
@@ -2122,7 +2578,7 @@ mod tests {
                 art: Some((0..52 * 52).map(|i| ((i % 52) * 5) as u8).collect()),
                 line: "Slipknot - Duality".into(),
                 fraction: 0.4,
-                bars: Some([4, 12, 7, 15, 9]),
+                bars: Some([4, 12, 7, 15, 9, 5, 13, 8, 11]),
             }),
             ..WidgetData::default()
         };

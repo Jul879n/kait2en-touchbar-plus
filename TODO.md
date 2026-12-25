@@ -35,3 +35,10 @@ Restaurar: `./restore.sh backup/2026-10-28_1851`
 - [ ] Pendiente en vivo: ver el color completo y un ícono de app en la barra física.
 
 - [x] Ojos de Hilda (`hilda`): reemplazan al ítem `pet`; código y pruebas listas. - [ ] Pendiente en vivo: instalar, cerrar sesión para cargar `GetPointer` y ver que sigan el cursor y se duerman.
+
+## Plan Hyprland/visual/consumo (2026-12-25)
+- Medición base (fork, 600 s): CPU 21,06 s (3,5 % de un núcleo), MemoryCurrent 11,6 MB, MemoryPeak 15,3 MiB; hilos con más CPU: principal, atspi, async-io.
+- Medición final (600 s): CPU 0,65 s (0,11 %), MemoryPeak 25 MiB. Causa de los picos de 360 MB: `magick -density 384` sobre íconos SVG de 1024 px (corregido con `-size`).
+- Medición tras las últimas mejoras (600 s): CPU 1,16 s (0,19 %), MemoryPeak 18 MiB, sin reinicios ni errores.
+- [x] Verificado en vivo (volcado SIGUSR1): fila según app, destacado de escritorios, clima; guardado desde la app con los 4 temas.
+- [ ] Pendiente con la mano: tocar escritorios e interruptores, bloqueo/desbloqueo, título en japonés en la lista de ventanas.

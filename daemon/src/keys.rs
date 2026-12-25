@@ -37,7 +37,10 @@ struct File {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
+    #[serde(default)]
     label: String,
+    /// `name.svg` from the icons folder, drawn instead of the label.
+    icon: Option<String>,
     send: Option<String>,
     run: Option<String>,
 }
@@ -54,6 +57,7 @@ pub struct CustomKey {
     /// Leaked once at startup, so layouts can keep plain `&'static str`
     /// labels like the built-in keys.
     pub label: &'static str,
+    pub icon: Option<&'static str>,
     pub action: CustomAction,
 }
 
@@ -200,7 +204,15 @@ fn parse(body: &str) -> Result<Vec<CustomKey>> {
 }
 
 fn entry_key(entry: Entry) -> Result<CustomKey> {
-    let label = entry.label.trim();
+    let mut label = entry.label.trim().to_owned();
+    let mut icon = None;
+    if let Some(text) = entry.icon.as_deref() {
+        let (drawable, fallback) = user_icon(text)?;
+        icon = drawable;
+        if label.is_empty() {
+            label = fallback.to_owned();
+        }
+    }
     if label.is_empty() || label.chars().count() > 12 {
         bail!("label must be 1 to 12 characters");
     }
@@ -210,9 +222,36 @@ fn entry_key(entry: Entry) -> Result<CustomKey> {
         _ => bail!("set exactly one of send or run"),
     };
     Ok(CustomKey {
-        label: Box::leak(label.to_owned().into_boxed_str()),
+        label: Box::leak(label.into_boxed_str()),
+        icon,
         action,
     })
+}
+
+/// "terminal" or "terminal.svg" → "terminal.svg". Only plain file names, so
+/// an entry can never point outside the icons directory.
+fn icon_name(text: &str) -> Result<String> {
+    let name = text.trim();
+    let stem = name.strip_suffix(".svg").unwrap_or(name);
+    let plain = !stem.is_empty()
+        && !stem.starts_with('.')
+        && stem.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !plain {
+        bail!("icon must be a file name in the icons directory, without a path");
+    }
+    Ok(format!("{stem}.svg"))
+}
+
+/// The user icon named `text`, `None` when its file cannot be drawn, and the
+/// start of its name to show in that case.
+pub(crate) fn user_icon(text: &str) -> Result<(Option<&'static str>, &'static str)> {
+    let name = icon_name(text)?;
+    let fallback: String = name.trim_end_matches(".svg").chars().take(6).collect();
+    let drawable = crate::apps::load_user_icon(&name).is_some();
+    if !drawable {
+        eprintln!("kait2en-touchbar-plus: no usable icon {name}");
+    }
+    Ok((drawable.then(|| crate::layout::intern(&name)), crate::layout::intern(&fallback)))
 }
 
 /// "ctrl+alt+t" → modifiers, then one key. Key names follow the US key
@@ -349,6 +388,15 @@ fn key_by_name(name: &str) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_names_are_plain_files() {
+        assert!(icon_name("../x").is_err());
+        assert!(icon_name("a/b.svg").is_err());
+        assert!(icon_name(".hidden").is_err());
+        assert_eq!(icon_name("terminal").unwrap(), "terminal.svg");
+        assert_eq!(icon_name("terminal.svg").unwrap(), "terminal.svg");
+    }
 
     #[test]
     fn keys_file_is_parsed_and_broken_entries_skipped() {

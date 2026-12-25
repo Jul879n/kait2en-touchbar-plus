@@ -185,9 +185,9 @@ impl Canvas {
         fit
     }
 
-    /// `text` sin los caracteres que la fuente no dibuja (emoji, CJK).
-    fn drawable(&self, text: &str) -> String {
-        let kept: String = text.chars().filter(|&c| c == ' ' || self.font.glyph_id(c).0 != 0).collect();
+    /// `text` sin los caracteres que ninguna fuente dibuja (emoji).
+    fn drawable(&mut self, text: &str) -> String {
+        let kept: String = text.chars().filter(|&c| c == ' ' || self.fonts.glyph(c).1.0 != 0).collect();
         let kept = kept.trim().to_owned();
         if kept.is_empty() && !text.trim().is_empty() { "-".to_owned() } else { kept }
     }

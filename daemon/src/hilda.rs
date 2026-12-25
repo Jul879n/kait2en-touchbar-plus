@@ -7,7 +7,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
@@ -18,7 +18,10 @@ use anyhow::{Context, Result};
 use image::imageops::FilterType;
 use zbus::blocking::Connection;
 
-use crate::events::{Bus, Ext};
+use crate::{
+    events::{Bus, Ext},
+    hypr,
+};
 
 /// Height of the eyes on the bar, in pixels; the frames in `hilda/` are already this tall.
 pub const HEIGHT: u32 = 60;
@@ -26,7 +29,14 @@ pub const HEIGHT: u32 = 60;
 const WIDE_FROM: u32 = 290;
 /// Seconds without keyboard, mouse or touches before Hilda falls asleep.
 const SLEEP_AFTER: f64 = 30.0;
-const TICK: Duration = Duration::from_millis(33);
+/// Pause between frames while blinking or looking around, awake at rest, and asleep or stopped.
+const FAST_TICK: Duration = Duration::from_millis(33);
+const TICK: Duration = Duration::from_millis(100);
+const SLOW_TICK: Duration = Duration::from_millis(500);
+/// How long after the last cursor movement it still counts as looking.
+const LOOKING: Duration = Duration::from_millis(300);
+/// How often the focused monitor is asked again on Hyprland.
+const MONITOR_REFRESH: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(2);
 
 const SHELL: &str = "org.kait2en.TouchbarPlus.Shell";
@@ -63,6 +73,10 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static WIDTH: AtomicU32 = AtomicU32::new(0);
 /// A tap on the item: Hilda smiles.
 static TOUCHED: AtomicBool = AtomicBool::new(false);
+/// The bar is lit; dimmed or off, Hilda stops.
+static LIT: AtomicBool = AtomicBool::new(true);
+/// Last keyboard, pointer or touch: Hyprland has no idle monitor to ask.
+static LAST_INPUT: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// A frame already scaled to the bar, as straight RGBA.
 #[derive(Clone, Debug)]
@@ -93,6 +107,14 @@ pub fn set_layout(width: Option<u32>) {
 
 pub fn touch() {
     TOUCHED.store(true, Ordering::Relaxed);
+}
+
+pub fn set_lit(lit: bool) {
+    LIT.store(lit, Ordering::Relaxed);
+}
+
+pub fn activity() {
+    *LAST_INPUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
 }
 
 /// Small xorshift generator: the eyes only need a bit of variety, not quality.
@@ -223,6 +245,20 @@ impl Eyes {
         }
     }
 
+    /// How long the thread may sleep before the next look.
+    fn pause(&self, now: Instant, idle: f64) -> Duration {
+        if idle > SLEEP_AFTER {
+            SLOW_TICK
+        } else if self.blink_start.is_some()
+            || self.current != self.previous
+            || self.pointer_moved_at.is_some_and(|moved| now.duration_since(moved) < LOOKING)
+        {
+            FAST_TICK
+        } else {
+            TICK
+        }
+    }
+
     /// The frame to show now; `None` when it did not change.
     fn next(&mut self, now: Instant, idle: f64, pointer: Option<Pointer>, smile: bool) -> Option<&'static str> {
         let mut variant;
@@ -320,45 +356,108 @@ pub fn watch(bus: Bus) -> Result<()> {
     Ok(())
 }
 
-fn run(bus: &Bus, sprites: &HashMap<&'static str, (Sprite, Sprite)>) -> Result<()> {
-    let connection = Connection::session().context("connect session bus")?;
-    let mut eyes = Eyes::new(Instant::now());
-    let mut idle = 0.0;
-    let mut idle_at = Instant::now() - RETRY;
-    let mut pointer_retry = Instant::now();
-    let mut shown: Option<(&'static str, bool)> = None;
-    loop {
-        thread::sleep(TICK);
-        if !ACTIVE.load(Ordering::Relaxed) {
-            shown = None;
-            thread::sleep(Duration::from_millis(400));
-            continue;
-        }
-        let now = Instant::now();
-        if now.duration_since(idle_at) >= Duration::from_millis(500) {
-            idle_at = now;
+/// What Hilda knows of the outside world: idle seconds and the pointer.
+trait Senses {
+    fn read(&mut self, now: Instant) -> (f64, Option<Pointer>);
+}
+
+/// Mutter's idle monitor and the shell extension's pointer.
+struct Gnome {
+    connection: Connection,
+    idle: f64,
+    idle_at: Instant,
+    pointer_retry: Instant,
+}
+
+impl Senses for Gnome {
+    fn read(&mut self, now: Instant) -> (f64, Option<Pointer>) {
+        if now.duration_since(self.idle_at) >= SLOW_TICK {
+            self.idle_at = now;
             // Without the monitor, Hilda simply never sleeps.
-            idle = connection
+            self.idle = self
+                .connection
                 .call_method(Some(IDLE), IDLE_PATH, Some(IDLE), "GetIdletime", &())
                 .ok()
                 .and_then(|reply| reply.body().deserialize::<u64>().ok())
                 .map_or(0.0, |ms| ms as f64 / 1000.0);
         }
-        let pointer = if now >= pointer_retry && idle <= SLEEP_AFTER {
-            let reply = connection
+        let pointer = if now >= self.pointer_retry && self.idle <= SLEEP_AFTER {
+            let reply = self
+                .connection
                 .call_method(Some(SHELL), SHELL_PATH, Some(SHELL), "GetPointer", &())
                 .ok()
                 .and_then(|reply| reply.body().deserialize::<(i32, i32, u32, u32)>().ok());
             if reply.is_none() {
                 // The extension is not there (or too old): glance around at random until it appears.
-                pointer_retry = now + RETRY;
+                self.pointer_retry = now + RETRY;
             }
             reply.map(|(dx, dy, width, height)| Pointer { dx, dy, width, height })
         } else {
             None
         };
+        (self.idle, pointer)
+    }
+}
+
+/// Hyprland: the cursor from its socket, and idle since the last input or cursor movement.
+struct Hyprland {
+    cursor: Option<(i32, i32)>,
+    moved_at: Instant,
+    monitor: Option<hypr::Area>,
+    monitor_at: Instant,
+}
+
+impl Senses for Hyprland {
+    fn read(&mut self, now: Instant) -> (f64, Option<Pointer>) {
+        if now >= self.monitor_at {
+            self.monitor_at = now + MONITOR_REFRESH;
+            self.monitor = hypr::focused_monitor().ok().flatten();
+        }
+        let cursor = hypr::cursor().ok();
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            self.moved_at = now;
+        }
+        let input = *LAST_INPUT.lock().unwrap_or_else(|e| e.into_inner());
+        let last = input.map_or(self.moved_at, |input| input.max(self.moved_at));
+        let idle = now.saturating_duration_since(last).as_secs_f64();
+        let pointer = cursor.zip(self.monitor).filter(|_| idle <= SLEEP_AFTER).map(|((x, y), area)| Pointer {
+            dx: x - area.x - area.width as i32 / 2,
+            dy: y - area.y - area.height as i32 / 2,
+            width: area.width,
+            height: area.height,
+        });
+        (idle, pointer)
+    }
+}
+
+fn run(bus: &Bus, sprites: &HashMap<&'static str, (Sprite, Sprite)>) -> Result<()> {
+    let start = Instant::now();
+    let mut senses: Box<dyn Senses> = if hypr::active() {
+        Box::new(Hyprland { cursor: None, moved_at: start, monitor: None, monitor_at: start })
+    } else {
+        Box::new(Gnome {
+            connection: Connection::session().context("connect session bus")?,
+            idle: 0.0,
+            idle_at: start - RETRY,
+            pointer_retry: start,
+        })
+    };
+    let mut eyes = Eyes::new(start);
+    let mut shown: Option<(&'static str, bool)> = None;
+    let mut pause = TICK;
+    loop {
+        thread::sleep(pause);
+        if !ACTIVE.load(Ordering::Relaxed) || !LIT.load(Ordering::Relaxed) {
+            shown = None;
+            pause = SLOW_TICK;
+            continue;
+        }
+        let now = Instant::now();
+        let (idle, pointer) = senses.read(now);
         let smile = TOUCHED.swap(false, Ordering::Relaxed);
         let name = eyes.next(now, idle, pointer, smile);
+        pause = eyes.pause(now, idle);
         let wide = WIDTH.load(Ordering::Relaxed) >= WIDE_FROM;
         let want = (name.unwrap_or(eyes.current), wide);
         if name.is_none() && shown == Some(want) {
@@ -427,6 +526,18 @@ mod tests {
         let mut eyes = Eyes::new(start);
         eyes.blink_at = start + Duration::from_secs(60);
         assert_eq!(eyes.next(start, 0.0, None, true), Some("feliz"));
+    }
+
+    #[test]
+    fn ticks_fast_only_while_blinking_or_looking() {
+        let start = Instant::now();
+        let mut eyes = Eyes::new(start);
+        eyes.next(start, 0.0, None, false);
+        assert_eq!(eyes.pause(start, 0.0), FAST_TICK);
+        eyes.blink_start = None;
+        eyes.current = eyes.previous;
+        assert_eq!(eyes.pause(start, 0.0), TICK);
+        assert_eq!(eyes.pause(start, 31.0), SLOW_TICK);
     }
 
     #[test]

@@ -24,6 +24,12 @@ pub fn watch(bus: Bus, cfg: WeatherCfg) -> Result<()> {
         .name("weather".to_owned())
         .spawn(move || {
             let mut coordinates = None;
+            // Geoclue can take a minute to give up: show the manual place meanwhile.
+            if cfg.auto
+                && let Ok(weather) = fetch(cfg.latitude, cfg.longitude)
+            {
+                bus.send(Ext::Weather(weather));
+            }
             loop {
                 let (latitude, longitude) = *coordinates.get_or_insert_with(|| locate(&cfg));
                 match fetch(latitude, longitude) {

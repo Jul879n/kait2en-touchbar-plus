@@ -9,6 +9,8 @@ Rectangle {
     property bool selected: false
     property bool strip: false
     property bool fullColor: false
+    property var look: null
+    property int cols: Theme.colsOf(item)
     property string label: ""
     property bool ghost: false
     signal pressedItem
@@ -18,13 +20,21 @@ Rectangle {
     signal resizeMoved(real x)
     property alias grabX: area.px
 
-    readonly property string iconName: Theme.iconOf(item)
+    // A user SVG that is not there falls back to the label, like the daemon.
+    readonly property string iconName: {
+        var name = Theme.iconOf(item)
+        return name.endsWith(".svg") && app && (app.meta.svgIcons || []).indexOf(name) < 0 ? "" : name
+    }
+    readonly property bool isWorkspaces: item.type === "workspaces"
+    readonly property color fg: look ? look.fg : Theme.glow
     readonly property bool isSpacer: item.type === "spacer"
     implicitHeight: 40
     radius: 9
-    color: isSpacer ? "transparent" : (strip && !selected ? "transparent" : (area.containsMouse ? Theme.chipHover : (selected ? "#16203a" : Theme.chip)))
+    color: isSpacer || isWorkspaces ? "transparent"
+         : look ? (area.containsMouse || selected ? Qt.lighter(Theme.keyColor(look, iconName), 1.3) : Theme.keyColor(look, iconName))
+         : (strip && !selected ? "transparent" : (area.containsMouse ? Theme.chipHover : (selected ? "#16203a" : Theme.chip)))
     border.width: selected ? 2 : 1
-    border.color: selected ? Theme.ac : (isSpacer ? Theme.line2 : (strip ? "transparent" : Theme.line2))
+    border.color: selected ? Theme.ac : (isSpacer ? Theme.line2 : (strip || look || isWorkspaces ? "transparent" : Theme.line2))
     opacity: ghost ? 0.35 : 1
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
@@ -39,17 +49,44 @@ Rectangle {
         anchors.centerIn: parent
         name: c.iconName
         size: 22
-        tint: Theme.tint(c.iconName, c.fullColor)
+        tint: Theme.iconTint(c.look, c.iconName, c.fullColor)
     }
     Text {
-        visible: !c.isSpacer && item.type !== "now_playing" && c.iconName === ""
+        visible: !c.isSpacer && !c.isWorkspaces && item.type !== "now_playing" && c.iconName === ""
         anchors.centerIn: parent
         width: parent.width - 8
         horizontalAlignment: Text.AlignHCenter
         elide: Text.ElideRight
-        text: item.label || c.label.substring(0, 6)
-        color: Theme.glow
+        text: item.label || (item.icon ? item.icon.replace(/\.svg$/, "") : c.label).substring(0, 6)
+        color: c.fg
         font.pixelSize: 12
+    }
+    // One numbered cell per workspace, the active one lit.
+    Row {
+        id: cells
+        visible: c.isWorkspaces
+        anchors.fill: parent
+        anchors.margins: c.selected ? 3 : 0
+        spacing: 2
+        readonly property var ids: c.isWorkspaces ? Theme.workspaceCells(c.cols) : []
+        Repeater {
+            model: cells.ids
+            Rectangle {
+                readonly property bool active: modelData === Theme.activeWorkspace
+                readonly property color on: c.look ? c.look.active : Theme.glow
+                width: (cells.width - cells.spacing * (cells.ids.length - 1)) / cells.ids.length
+                height: cells.height
+                radius: 7
+                color: active ? on : (c.look ? Qt.color(c.look.key) : Theme.chip)
+                Text {
+                    anchors.centerIn: parent
+                    text: modelData
+                    color: !parent.active ? c.fg : (parent.on.hslLightness > 0.6 ? "#101216" : "#ffffff")
+                    font.pixelSize: 13
+                    font.weight: parent.active ? Font.Bold : Font.Normal
+                }
+            }
+        }
     }
     Row {
         visible: c.isSpacer

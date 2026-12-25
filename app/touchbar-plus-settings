@@ -4,6 +4,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -13,7 +14,7 @@ from pathlib import Path
 HOME = Path.home()
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "kait2en-touchbar-plus"
 LEGACY_KEYS = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "kait2en-touchbar" / "keys.toml"
-DAEMON = HOME / ".local/bin/kait2en-touchbar-plus"
+DAEMON = Path(os.environ.get("TBP_DAEMON", HOME / ".local/bin/kait2en-touchbar-plus"))
 SERVICE = "kait2en-touchbar"
 ROOT = Path(__file__).resolve().parent
 
@@ -51,6 +52,42 @@ EN = {
     "Próximo evento": "Next event",
     "Emojis": "Emoji",
     "Ventanas": "Windows",
+    "Escritorios": "Workspaces",
+    "Tema": "Theme",
+    "Vívido": "Vivid",
+    "Clásico": "Classic",
+    "Barra automática": "Automatic bar",
+    "Controles": "Controls",
+    "Tipos detectados": "Detected types",
+    "El daemon instalado no puede listar los tipos: ejecute ./install.sh.": "The installed daemon cannot list the types: run ./install.sh.",
+    "Elija un tipo o una app para crear un perfil propio con esos botones.": "Pick a type or an app to create a profile of its own with those keys.",
+    "Perfil para el tipo": "Profile for the type",
+    "con perfil propio": "has its own profile",
+    "Cerrar": "Close",
+    "Se omitieron botones que no cabían: ": "Keys that did not fit were left out: ",
+    "Navegador": "Browser",
+    "App web": "Web app",
+    "Archivos": "Files",
+    "Editor de texto": "Text editor",
+    "Correo": "Mail",
+    "Música": "Music",
+    "Visor de imágenes": "Image viewer",
+    "Gráficos": "Graphics",
+    "Oficina": "Office",
+    "Juegos": "Games",
+    "Ajustes": "Settings",
+    "Multimedia": "Media",
+    "Información": "Information",
+    "Interruptores": "Switches",
+    "Apps y escritorios": "Apps and workspaces",
+    "Diseño": "Layout",
+    "Buscar en la paleta": "Search the palette",
+    "Sin resultados.": "No results.",
+    "No se encontraron los colores de DMS: se ve como Clásico.": "DMS colors not found: it looks like Classic.",
+    "Automática: cambia según la app. Aquí van ítems para apps sin fila propia.": "Automatic: follows the app. Items here are for apps without their own row.",
+    "Vacía: arrastre aquí ítems de la paleta.": "Empty: drag items here from the palette.",
+    "Perfil vacío: la zona de app queda en blanco. Arrastre ítems aquí.": "Empty profile: the app zone stays blank. Drag items here.",
+    "Cambia según la app enfocada; un perfil propio tiene prioridad.": "Follows the focused app; your own profile takes priority.",
     "Espacio": "Spacer",
     "No molestar": "Do not disturb",
     "Luz nocturna": "Night light",
@@ -276,7 +313,26 @@ TYPE_LABELS = {
     "emoji": _("Emojis"),
     "windows": _("Ventanas"),
     "apps": _("Cambiar de app"),
+    "workspaces": _("Escritorios"),
     "spacer": _("Espacio"),
+}
+KIND_LABELS = {
+    "Browser": _("Navegador"),
+    "WebApp": _("App web"),
+    "Terminal": _("Terminal"),
+    "Files": _("Archivos"),
+    "Ide": _("IDE"),
+    "Editor": _("Editor de texto"),
+    "Chat": _("Chat"),
+    "Mail": _("Correo"),
+    "Music": _("Música"),
+    "Video": _("Video"),
+    "Pdf": _("PDF"),
+    "ImageViewer": _("Visor de imágenes"),
+    "Graphics": _("Gráficos"),
+    "Office": _("Oficina"),
+    "Game": _("Juegos"),
+    "Settings": _("Ajustes"),
 }
 TOGGLES = {
     "dnd": _("No molestar"),
@@ -335,10 +391,11 @@ def dump_layout(data):
 
 
 def dump_keys(keys):
-    out = ["# Teclas personales de la tercera fila. Generado por «Touch Bar Plus»."]
+    out = ["# Teclas personales de la tercera fila. Generado por «Touch Bar Plus».",
+           '# icon = "nombre.svg" usa un SVG de ~/.config/kait2en-touchbar-plus/icons/.']
     for key in keys:
-        # The daemon only accepts these three fields in keys.toml.
-        out += ["", "[[key]]"] + [f"{k} = {tv(v)}" for k, v in key.items() if k in ("label", "send", "run")]
+        # Every field is written back: --check-config rejects what the daemon does not know.
+        out += ["", "[[key]]"] + [f"{k} = {tv(v)}" for k, v in key.items()]
     return "\n".join(out) + "\n"
 
 
@@ -475,6 +532,49 @@ def restore_defaults():
     subprocess.run(["systemctl", "--user", "restart", SERVICE], check=False, capture_output=True, timeout=30)
 
 
+USER_ICONS = CONFIG_DIR / "icons"
+
+
+def dms_colors():
+    """The colors the "dms" theme takes from DankMaterialShell, or None (the bar then looks classic)."""
+    path = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "gtk-4.0/dank-colors.css"
+    try:
+        css = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    found = dict(re.findall(r"@define-color\s+(\w+)\s+(#[0-9a-fA-F]{6})\b", css))
+    names = {"active": "accent_bg_color", "key": "card_bg_color", "fg": "window_fg_color", "danger": "error_bg_color"}
+    if not all(name in found for name in names.values()):
+        return None
+    if max(bytes.fromhex(found["window_fg_color"][1:])) < 128:  # a light scheme stays classic, like the daemon
+        return None
+    return {role: found[name] for role, name in names.items()}
+
+
+def hypr_workspaces():
+    """(existing workspaces 1 to 10, the active one) as the daemon sees them; nothing outside Hyprland."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return [], 0
+    try:
+        ask = lambda what: json.loads(subprocess.run(["hyprctl", "-j", what], capture_output=True, text=True, timeout=5).stdout)
+        ids = sorted(w["id"] for w in ask("workspaces") if 1 <= w["id"] <= 10)
+        return ids, ask("activeworkspace")["id"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return [], 0
+
+
+def app_types():
+    """JSON of `--list-app-types`, or "" with a daemon too old to have it."""
+    try:
+        # An older daemon would ignore the flag and start a second bar: look before running it.
+        if b"--list-app-types" not in DAEMON.read_bytes():
+            return ""
+        result = subprocess.run([str(DAEMON), "--list-app-types"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
 def icon_dir():
     for base in (ROOT.parent / "daemon/icons/lucide", HOME / ".local/share/touchbar-plus/icons/lucide"):
         if base.is_dir():
@@ -533,11 +633,15 @@ def main():
             if key not in self.cache:
                 image = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
                 image.fill(Qt.GlobalColor.transparent)
-                path = directory / f"{name}.svg" if directory else None
-                if path and path.exists():
+                own = name.endswith(".svg")  # the user's icon, tinted through its alpha like the daemon does
+                path = USER_ICONS / name if own else directory / f"{name}.svg" if directory else None
+                if path and path.is_file():
                     svg = path.read_text(encoding="utf-8").replace("currentColor", "#" + (color or "dce6ff"))
                     painter = QPainter(image)
                     QSvgRenderer(QByteArray(svg.encode())).render(painter)
+                    if own:
+                        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+                        painter.fillRect(image.rect(), QColor("#" + (color or "dce6ff")))
                     painter.end()
                 self.cache[key] = image
             image = self.cache[key]
@@ -625,6 +729,10 @@ def main():
                     "types": TYPE_LABELS,
                     "toggles": TOGGLES,
                     "icons": sorted(p.stem for p in directory.glob("*.svg")) if directory else [],
+                    "svgIcons": sorted(p.name for p in USER_ICONS.glob("*.svg")),
+                    "dms": dms_colors(),
+                    "kinds": KIND_LABELS,
+                    "workspaces": hypr_workspaces(),
                 },
             })
 
@@ -653,6 +761,14 @@ def main():
             except Exception as error:
                 print(error, file=sys.stderr)
             return self.load()
+
+        @pyqtSlot(result=str)
+        def appTypes(self):
+            return app_types()
+
+        @pyqtSlot(result=str)
+        def workspaces(self):
+            return json.dumps(hypr_workspaces())
 
         @pyqtSlot(result=str)
         def apps(self):
