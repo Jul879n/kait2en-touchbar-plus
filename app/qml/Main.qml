@@ -17,8 +17,17 @@ Window {
     property int rev: 0
     property int page: 0
     property bool ready: false
+    property string savedState: ""     // st as it is on disk
+    property bool dirty: false
     readonly property bool modalOpen: iconPicker.open || appPicker.open || itemDialog.open
-        || profileDialog.open || typesDialog.open || restoreDialog.open || confirmDialog.open
+        || profileDialog.open || restoreDialog.open || confirmDialog.open
+    readonly property var sections: [
+        ["Barra", "move-horizontal"], ["Apps", "app-window"], ["Apariencia", "sun-moon"], ["Teclas", "keyboard"],
+        ["Widgets", "layout-grid"], ["General", "sliders-horizontal"], ["Touch ID", "fingerprint"]
+    ]
+    signal themeRequested(string mode, var theme)
+    signal themeRemoved(string name)
+    signal profileAdded(int index)
 
     function tt(text) { return backend.tr(text) }
     function bump() { rev++ }
@@ -38,6 +47,8 @@ Window {
         var data = JSON.parse(json)
         st = data.state
         meta = data.meta
+        savedState = JSON.stringify(st)
+        dirty = false
         setWorkspaces(meta.workspaces)
         rev++
         ready = false
@@ -51,7 +62,14 @@ Window {
         toastBox.shown = true
     }
     function save() {
-        var problem = backend.save(JSON.stringify(st))
+        var body = JSON.stringify(st)
+        var problem = backend.save(body)
+        // Warnings start with "Saved, but": the files were written.
+        if (problem === "" || problem.indexOf(tt("Guardado, pero el servicio no se reinició: ")) >= 0
+                || problem.indexOf(tt("Guardado, pero no se cambió el diccionario de sugerencias: ")) >= 0) {
+            savedState = body
+            dirty = false
+        }
         toast(problem !== "" ? problem : tt("Guardado y aplicado."))
     }
     function pickIcon(cb) { iconPicker.show(cb) }
@@ -65,77 +83,177 @@ Window {
         confirmDialog.open = true
     }
     function newProfile() { profileDialog.show() }
-    function showTypes(create, openProfile) { typesDialog.show(create, openProfile) }
-
+    function themeDialog(mode, theme) { page = 2; themeRequested(mode, theme) }
+    // Returns the error text, "" when done. The selected theme follows a rename or delete.
+    function themeAction(request) {
+        var answer = JSON.parse(backend.themeAction(JSON.stringify(request)))
+        if (answer.error) {
+            toast(answer.error)
+            return answer.error
+        }
+        meta = Object.assign({}, meta, { themes: answer.themes })
+        // A rename or delete of the theme in use was already written to config.toml.
+        var saved = JSON.parse(savedState)
+        if (saved.config.theme === (request.action === "delete" ? request.name : request.old)) {
+            saved.config.theme = request.action === "delete" ? "classic" : request.name
+            savedState = JSON.stringify(saved)
+        }
+        if (request.action === "delete")
+            themeRemoved(request.name)
+        if (request.action === "delete" && st.config.theme === request.name)
+            st.config.theme = "classic"
+        else if (request.action === "save" && (!request.old || st.config.theme === request.old))
+            st.config.theme = request.name
+        bump()
+        if (answer.warning)
+            toast(answer.warning)
+        else if (request.action === "save")
+            toast(tt(request.old ? "Tema guardado." : "Tema creado. Guarde y aplique para usarlo."))
+        return ""
+    }
+    function duplicateTheme(theme) {
+        var taken = (meta.themes || []).map((t) => t.name), name = theme.name + "-2"
+        for (var n = 3; taken.indexOf(name) >= 0; n++)
+            name = theme.name + "-" + n
+        themeAction({ action: "save", name: name, theme: theme })
+    }
     Component.onCompleted: load(backend.load())
 
     // The preview follows the workspaces while it is on screen.
     Timer {
         interval: 2000
         repeat: true
-        running: root.ready && root.page === 0 && root.visibility !== Window.Hidden && root.visibility !== Window.Minimized
+        running: root.ready && root.page <= 2 && root.visibility !== Window.Hidden && root.visibility !== Window.Minimized
         onTriggered: root.setWorkspaces(JSON.parse(backend.workspaces()))
     }
 
     Shortcut { sequence: "Ctrl+S"; onActivated: root.save() }
 
-    // ---- header ------------------------------------------------------------
+    // Edits mutate st in place, so compare what it would save.
+    Timer {
+        interval: 300
+        repeat: true
+        running: root.ready
+        onTriggered: root.dirty = JSON.stringify(root.st) !== root.savedState
+    }
+
+    // ---- side navigation ---------------------------------------------------
     Rectangle {
-        id: header
+        id: side
         enabled: !root.modalOpen
-        width: parent.width
-        height: 60
+        width: 92
+        height: parent.height
         color: Theme.s1
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.line }
-        Text {
-            x: 22
-            anchors.verticalCenter: parent.verticalCenter
-            text: root.tt("Touch Bar Plus")
-            color: Theme.tx
-            font.pixelSize: 18
-            font.weight: Font.DemiBold
+        Image {
+            id: logo
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 14
+            width: 44
+            height: 44
+            sourceSize: Qt.size(88, 88)
+            source: Qt.resolvedUrl("../org.kait2en.TouchbarPlus.svg")
+            Accessible.role: Accessible.Graphic
+            Accessible.name: root.tt("Touch Bar Plus")
         }
-        Row {
-            x: Math.min((parent.width - width) / 2, actions.x - width - 12)
-            anchors.verticalCenter: parent.verticalCenter
+        Column {
+            anchors.top: logo.bottom
+            anchors.topMargin: 14
+            anchors.horizontalCenter: parent.horizontalCenter
             spacing: 6
             Repeater {
-                model: ["Barra", "General", "Widgets", "Teclas", "Touch ID"]
-                Btn {
-                    kind: "tab"
-                    text: root.tt(modelData)
+                model: root.sections
+                NavItem {
+                    text: root.tt(modelData[0])
+                    icon: modelData[1]
                     checked: root.page === index
                     onClicked: root.page = index
+                    Shortcut { sequence: "Ctrl+" + (index + 1); enabled: !root.modalOpen; onActivated: root.page = index }
                 }
             }
         }
-        Row {
-            id: actions
-            anchors.right: parent.right
-            anchors.rightMargin: 18
+    }
+
+    // ---- header: section title and the save actions ------------------------
+    Item {
+        id: header
+        enabled: !root.modalOpen
+        anchors.left: side.right
+        anchors.right: parent.right
+        height: 64
+        Text {
+            x: 20
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
-            Btn { icon: "rotate-cw"; text: root.width < 1000 ? "" : root.tt("Restaurar"); Accessible.name: root.tt("Restaurar"); onClicked: restoreDialog.open = true }
-            Btn { kind: "primary"; text: root.tt("Guardar y aplicar"); onClicked: root.save() }
+            text: root.tt(root.sections[root.page][0])
+            color: Theme.tx
+            font.pixelSize: 22
+            font.weight: Font.DemiBold
+            Accessible.role: Accessible.Heading
+            Accessible.name: text
+        }
+        Row {
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 10
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 7
+                rightPadding: 6
+                Rectangle { visible: root.dirty; width: 8; height: 8; radius: 4; color: "#ffc83d"; anchors.verticalCenter: parent.verticalCenter }
+                Icon { visible: !root.dirty; name: "check"; size: 16; tint: Theme.mu; anchors.verticalCenter: parent.verticalCenter }
+                Text {
+                    text: root.tt(root.dirty ? "Cambios sin guardar" : "Sin cambios pendientes")
+                    color: root.dirty ? Theme.tx : Theme.mu
+                    font.pixelSize: 13
+                    anchors.verticalCenter: parent.verticalCenter
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                }
+            }
+            Btn { icon: "undo-2"; text: root.tt("Restaurar"); onClicked: restoreDialog.open = true }
+            Btn { kind: "primary"; icon: "save"; text: root.tt("Guardar y aplicar"); onClicked: root.save() }
         }
     }
 
-    // ---- pages -------------------------------------------------------------
+    // ---- preview and pages --------------------------------------------------
     Item {
         id: body
         enabled: !root.modalOpen
+        anchors.left: side.right
+        anchors.right: parent.right
         anchors.top: header.bottom
         anchors.bottom: parent.bottom
-        width: parent.width
+        anchors.leftMargin: 16
+        anchors.rightMargin: 16
         Loader {
             anchors.fill: parent
             active: root.ready
             sourceComponent: Item {
-                BarPage { anchors.fill: parent; app: root; visible: root.page === 0 }
-                GeneralPage { anchors.fill: parent; app: root; visible: root.page === 1 }
-                WidgetsPage { anchors.fill: parent; app: root; visible: root.page === 2 }
-                KeysPage { anchors.fill: parent; app: root; visible: root.page === 3 }
-                TouchIdPage { anchors.fill: parent; app: root; visible: root.page === 4 }
+                BarStage {
+                    id: stage
+                    app: root
+                    width: parent.width
+                    visible: root.page <= 2
+                    editing: root.page === 0
+                    showTabs: root.page === 0
+                    showControls: root.page === 2 || (root.page === 0 && !!(sel && selected() && selected().type === "controls"))
+                    previewTheme: root.page === 2 ? appearance.draft : null
+                }
+                Connections {
+                    target: root
+                    function onProfileAdded(index) { stage.openProfile(index) }
+                }
+                Item {
+                    anchors.fill: parent
+                    anchors.topMargin: stage.visible ? stage.height + 14 : 0
+                    BarPage { anchors.fill: parent; anchors.bottomMargin: 16; app: root; stage: stage; visible: root.page === 0 }
+                    AppsPage { anchors.fill: parent; app: root; stage: stage; visible: root.page === 1 }
+                    AppearancePage { id: appearance; anchors.fill: parent; app: root; stage: stage; visible: root.page === 2 }
+                    KeysPage { anchors.fill: parent; app: root; visible: root.page === 3 }
+                    WidgetsPage { anchors.fill: parent; app: root; visible: root.page === 4 }
+                    GeneralPage { anchors.fill: parent; app: root; visible: root.page === 5 }
+                    TouchIdPage { anchors.fill: parent; app: root; visible: root.page === 6 }
+                }
             }
         }
     }
@@ -144,13 +262,13 @@ Window {
     IconPicker { id: iconPicker; app: root }
     AppPicker { id: appPicker; app: root }
     ItemDialog { id: itemDialog; app: root }
-    TypesDialog { id: typesDialog; app: root }
     ProfileDialog {
         id: profileDialog
         app: root
         onChosen: (name) => {
             root.st.layout.profile.push({ name: name, apps: [], items: [{ type: "playback" }, { type: "controls" }] })
             root.bump()
+            root.profileAdded(root.st.layout.profile.length - 1)
             root.toast(root.tt("Perfil agregado."))
         }
     }

@@ -29,12 +29,15 @@ Rectangle {
     readonly property color fg: look ? look.fg : Theme.glow
     readonly property bool isSpacer: item.type === "spacer"
     implicitHeight: 40
-    radius: 9
+    // The bar's radius (0 to 30 on 58 px) on a 40 px chip.
+    radius: look && look.radius !== undefined ? look.radius * 0.69 : 9
     color: isSpacer || isWorkspaces ? "transparent"
          : look ? (area.containsMouse || selected ? Qt.lighter(Theme.keyColor(look, iconName), 1.3) : Theme.keyColor(look, iconName))
          : (strip && !selected ? "transparent" : (area.containsMouse ? Theme.chipHover : (selected ? "#16203a" : Theme.chip)))
     border.width: selected ? 2 : 1
-    border.color: selected ? Theme.ac : (isSpacer ? Theme.line2 : (strip || look || isWorkspaces ? "transparent" : Theme.line2))
+    border.color: selected ? Theme.ac : (isSpacer ? Theme.line2
+                : (look && look.style === "outline" && !isWorkspaces ? look.key
+                : (strip || look || isWorkspaces ? "transparent" : Theme.line2)))
     opacity: ghost ? 0.35 : 1
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
@@ -45,7 +48,7 @@ Rectangle {
     Behavior on color { ColorAnimation { duration: 110 } }
 
     Icon {
-        visible: !c.isSpacer && item.type !== "now_playing" && c.iconName !== ""
+        visible: !c.isSpacer && !c.isWorkspaces && item.type !== "now_playing" && c.iconName !== ""
         anchors.centerIn: parent
         name: c.iconName
         size: 22
@@ -68,7 +71,10 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: c.selected ? 3 : 0
         spacing: 2
-        readonly property var ids: c.isWorkspaces ? Theme.workspaceCells(c.cols) : []
+        // A squeezed block shows as many cells as it has columns, around the active one.
+        readonly property int count: Math.max(1, Math.min(4, c.cols, Theme.workspaces.length))
+        readonly property int first: Math.max(0, Math.min(Theme.workspaces.length - count, Theme.workspaces.indexOf(Theme.activeWorkspace) - 1))
+        readonly property var ids: c.isWorkspaces ? Theme.workspaces.slice(first, first + count) : []
         Repeater {
             model: cells.ids
             Rectangle {
@@ -76,14 +82,26 @@ Rectangle {
                 readonly property color on: c.look ? c.look.active : Theme.glow
                 width: (cells.width - cells.spacing * (cells.ids.length - 1)) / cells.ids.length
                 height: cells.height
-                radius: 7
-                color: active ? on : (c.look ? Qt.color(c.look.key) : Theme.chip)
+                radius: c.radius * 0.78
+                color: active ? on : (c.look ? (c.look.vivid ? Qt.color(c.look.key) : Theme.keyColor(c.look, "")) : Theme.chip)
+                border.width: !active && c.look && c.look.style === "outline" ? 1 : 0
+                border.color: c.look ? c.look.key : "transparent"
                 Text {
                     anchors.centerIn: parent
                     text: modelData
                     color: !parent.active ? c.fg : (parent.on.hslLightness > 0.6 ? "#101216" : "#ffffff")
                     font.pixelSize: 13
                     font.weight: parent.active ? Font.Bold : Font.Normal
+                }
+                // More of them a drag away.
+                Icon {
+                    readonly property bool before: index === 0 && cells.first > 0 && cells.count > 1
+                    visible: before || (index === cells.ids.length - 1 && cells.count > 1 && cells.first + cells.count < Theme.workspaces.length)
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: before ? 0 : parent.width - width
+                    name: before ? "chevron-left" : "chevron-right"
+                    size: 11
+                    tint: Theme.mu
                 }
             }
         }

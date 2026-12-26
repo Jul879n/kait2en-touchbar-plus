@@ -60,6 +60,7 @@ install -m755 "$here/app/touchbar-plus-settings" "$share/touchbar-plus-settings"
 install -m644 "$here"/app/qml/*.qml "$here/app/qml/qmldir" "$share/qml/"
 install -m644 "$here/daemon/config-template.toml" "$here/daemon/layout-template.toml" "$share/"
 install -m644 "$here"/daemon/icons/lucide/*.svg "$here/daemon/icons/lucide/LICENSE" "$share/icons/lucide/"
+install -m644 "$here/app/org.kait2en.TouchbarPlus.svg" "$share/"
 install -m644 "$here/LICENSE" "$share/LICENSE"
 # Quitar lo que ya no existe en el repo.
 for f in "$share"/qml/* "$share"/icons/lucide/*; do
@@ -70,13 +71,15 @@ for f in "$share"/qml/* "$share"/icons/lucide/*; do
   esac
   [ -e "$src" ] || rm -f "$f"
 done
+install -Dm644 "$here/app/org.kait2en.TouchbarPlus.svg" \
+  "$HOME/.local/share/icons/hicolor/scalable/apps/org.kait2en.TouchbarPlus.svg"
 cat > "$HOME/.local/share/applications/org.kait2en.TouchbarPlus.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Touch Bar Plus
 Comment=Configura la Touch Bar
 Exec="$share/touchbar-plus-settings"
-Icon=input-touchpad-symbolic
+Icon=org.kait2en.TouchbarPlus
 Categories=Settings;HardwareSettings;
 Terminal=false
 DESKTOP

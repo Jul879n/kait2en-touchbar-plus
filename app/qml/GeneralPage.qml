@@ -6,6 +6,8 @@ PageColumn {
     property var app
     readonly property var cfg: app.st.config
     readonly property var languages: ["auto", "es", "en"]
+    readonly property var powerModes: ["auto", "performance", "balanced", "saver"]
+    readonly property string powerMode: app.get(cfg, "power_mode", "auto")
 
     Card {
         title: app.tt("Encendido y pantalla OLED")
@@ -60,34 +62,45 @@ PageColumn {
     }
 
     Card {
-        title: app.tt("Apariencia y gestos")
-        RowBase {
-            id: colorRow
-            // Only the classic look in one color takes it; the themes bring their own.
-            visible: Theme.look(app.get(page.cfg, "theme", "dms"), app.meta.dms) === null && app.get(page.cfg, "icon_color", "mono") !== "full"
-            title: app.tt("Color de los íconos")
-            property string hex: app.get(page.cfg, "key_color", "#dce6ff")
-            Row {
-                spacing: 10
-                Rectangle {
-                    width: 34; height: 34; radius: 8
-                    color: /^#[0-9a-fA-F]{6}$/.test(colorRow.hex) ? colorRow.hex : "transparent"
-                    border.width: 1; border.color: Theme.line2
-                }
-                Input {
-                    fieldWidth: 120
-                    text: colorRow.hex
-                    label: colorRow.title
-                    invalid: !/^#[0-9a-fA-F]{6}$/.test(text)
-                    onEdited: (v) => {
-                        if (/^#[0-9a-fA-F]{6}$/.test(v)) {
-                            page.cfg.key_color = v.toLowerCase()
-                            app.bump()
-                        }
-                    }
+        title: app.tt("Modo de energía")
+        ChoiceRow {
+            last: page.powerMode !== "auto"
+            title: app.tt("Modo")
+            options: [app.tt("Automático"), app.tt("Rendimiento"), app.tt("Moderado"), app.tt("Ahorro")]
+            index: Math.max(0, page.powerModes.indexOf(page.powerMode))
+            onPicked: (i) => { page.cfg.power_mode = page.powerModes[i]; app.bump() }
+        }
+        Column {
+            width: parent.width
+            topPadding: 10
+            bottomPadding: 10
+            spacing: 4
+            Repeater {
+                model: ["Automático: rendimiento al cargar, moderado con batería y ahorro si queda poca.",
+                    "Rendimiento: todas las animaciones y monitores.",
+                    "Moderado: menos animaciones y lecturas; se apaga antes.",
+                    "Ahorro: sin animaciones ni monitores, barra tenue y apagado en 1 minuto."]
+                Text {
+                    width: parent.width
+                    text: page.app.tt(modelData)
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 12
+                    color: index === page.powerModes.indexOf(page.powerMode) ? Theme.tx : Theme.mu
                 }
             }
         }
+        StepRow {
+            visible: page.powerMode === "auto"
+            last: true
+            title: app.tt("Pasar a ahorro con batería desde (%)")
+            value: app.get(page.cfg, "power_save_percent", 30)
+            from: 10; to: 80; step: 5
+            onMoved: (v) => { page.cfg.power_save_percent = v; app.bump() }
+        }
+    }
+
+    Card {
+        title: app.tt("Gestos y respuesta háptica")
         SwitchRow {
             title: app.tt("Respuesta háptica")
             checked: !!app.get(page.cfg, "haptic_feedback", true)

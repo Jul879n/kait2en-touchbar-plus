@@ -20,8 +20,8 @@ pub enum Ext {
     ScreenLocked(bool),
     /// Mutter PowerSaveMode: true while the monitors are on.
     ScreenPower(bool),
-    /// Percent and whether the battery charges.
-    Battery(u8, bool),
+    /// Percent, whether the battery charges and whether it discharges.
+    Battery(u8, bool, bool),
     Weather(crate::widgets::Weather),
     Toggles([bool; 5]),
     /// Existing Hyprland workspaces (bit 0 is workspace 1) and the active one.
@@ -54,6 +54,14 @@ pub enum Ext {
     Dialog(Option<crate::atspi::Dialog>),
     /// A new frame of Hilda's eyes, already scaled.
     HildaFrame(crate::hilda::Sprite),
+    /// A command of the activity socket.
+    Activity(crate::activity::Command),
+    /// The microphone being recorded, or none.
+    Mic(Option<crate::sense::Mic>),
+    /// Something was copied to the clipboard.
+    Clipboard,
+    /// A CPU busy for a while, or no longer.
+    Load(Option<crate::sense::Load>),
 }
 
 #[derive(Clone)]

@@ -10,6 +10,7 @@ gnome-extensions disable touchbar-plus@kait2en 2>/dev/null || true
 rm -rf "$HOME/.local/share/gnome-shell/extensions/touchbar-plus@kait2en" \
        "$HOME/.local/share/touchbar-plus" \
        "$HOME/.local/share/applications/org.kait2en.TouchbarPlus.desktop" \
+       "$HOME/.local/share/icons/hicolor/scalable/apps/org.kait2en.TouchbarPlus.svg" \
        "$HOME/.local/bin/kait2en-touchbar-plus"
 systemctl --user daemon-reload
 systemctl --user restart kait2en-touchbar

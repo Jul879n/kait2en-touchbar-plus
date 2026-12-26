@@ -43,7 +43,6 @@ Rectangle {
         visible: t.text === "" && !t.activeFocus
         text: f.placeholder
         color: Theme.mu
-        opacity: 0.7
         font.pixelSize: 14
     }
 }

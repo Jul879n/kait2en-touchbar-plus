@@ -7,10 +7,10 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
     },
-    thread,
+    thread::{self, Thread},
     time::{Duration, Instant},
 };
 
@@ -21,6 +21,7 @@ use zbus::blocking::Connection;
 use crate::{
     events::{Bus, Ext},
     hypr,
+    power::Profile,
 };
 
 /// Height of the eyes on the bar, in pixels; the frames in `hilda/` are already this tall.
@@ -75,6 +76,21 @@ static WIDTH: AtomicU32 = AtomicU32::new(0);
 static TOUCHED: AtomicBool = AtomicBool::new(false);
 /// The bar is lit; dimmed or off, Hilda stops.
 static LIT: AtomicBool = AtomicBool::new(true);
+/// Power profile: all frames, a third of them, or one resting picture.
+static PROFILE: AtomicU8 = AtomicU8::new(Profile::Performance as u8);
+/// The thread sleeps while there is nothing to animate.
+static THREAD: OnceLock<Thread> = OnceLock::new();
+
+fn unpark() {
+    if let Some(thread) = THREAD.get() {
+        thread.unpark();
+    }
+}
+
+pub fn set_profile(profile: Profile) {
+    PROFILE.store(profile as u8, Ordering::Relaxed);
+    unpark();
+}
 /// Last keyboard, pointer or touch: Hyprland has no idle monitor to ask.
 static LAST_INPUT: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -101,8 +117,11 @@ fn decode(png: &[u8]) -> Option<Sprite> {
 
 /// Tells the item whether the layout has it and how wide it is.
 pub fn set_layout(width: Option<u32>) {
-    ACTIVE.store(width.is_some(), Ordering::Relaxed);
-    WIDTH.store(width.unwrap_or(0), Ordering::Relaxed);
+    let active = ACTIVE.swap(width.is_some(), Ordering::Relaxed) != width.is_some();
+    let resized = WIDTH.swap(width.unwrap_or(0), Ordering::Relaxed) != width.unwrap_or(0);
+    if active || resized {
+        unpark();
+    }
 }
 
 pub fn touch() {
@@ -110,7 +129,9 @@ pub fn touch() {
 }
 
 pub fn set_lit(lit: bool) {
-    LIT.store(lit, Ordering::Relaxed);
+    if LIT.swap(lit, Ordering::Relaxed) != lit {
+        unpark();
+    }
 }
 
 pub fn activity() {
@@ -345,7 +366,7 @@ pub fn watch(bus: Bus) -> Result<()> {
         };
         sprites.insert(name, (narrow, wide));
     }
-    thread::Builder::new().name("hilda".to_owned()).spawn(move || {
+    let handle = thread::Builder::new().name("hilda".to_owned()).spawn(move || {
         loop {
             if let Err(error) = run(&bus, &sprites) {
                 eprintln!("kait2en-touchbar-plus: hilda: {error:#}");
@@ -353,6 +374,7 @@ pub fn watch(bus: Bus) -> Result<()> {
             thread::sleep(RETRY);
         }
     })?;
+    let _ = THREAD.set(handle.thread().clone());
     Ok(())
 }
 
@@ -450,7 +472,20 @@ fn run(bus: &Bus, sprites: &HashMap<&'static str, (Sprite, Sprite)>) -> Result<(
         thread::sleep(pause);
         if !ACTIVE.load(Ordering::Relaxed) || !LIT.load(Ordering::Relaxed) {
             shown = None;
-            pause = SLOW_TICK;
+            pause = TICK;
+            thread::park();
+            continue;
+        }
+        if PROFILE.load(Ordering::Relaxed) == Profile::Saver as u8 {
+            let want = ("reposo", WIDTH.load(Ordering::Relaxed) >= WIDE_FROM);
+            if shown != Some(want)
+                && let Some((narrow, wide_sprite)) = sprites.get(want.0)
+            {
+                shown = Some(want);
+                bus.send(Ext::HildaFrame(if want.1 { wide_sprite.clone() } else { narrow.clone() }));
+            }
+            pause = TICK;
+            thread::park();
             continue;
         }
         let now = Instant::now();
@@ -458,6 +493,9 @@ fn run(bus: &Bus, sprites: &HashMap<&'static str, (Sprite, Sprite)>) -> Result<(
         let smile = TOUCHED.swap(false, Ordering::Relaxed);
         let name = eyes.next(now, idle, pointer, smile);
         pause = eyes.pause(now, idle);
+        if PROFILE.load(Ordering::Relaxed) == Profile::Balanced as u8 {
+            pause = (pause * 3).min(SLOW_TICK);
+        }
         let wide = WIDTH.load(Ordering::Relaxed) >= WIDE_FROM;
         let want = (name.unwrap_or(eyes.current), wide);
         if name.is_none() && shown == Some(want) {

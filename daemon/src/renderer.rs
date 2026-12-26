@@ -11,10 +11,11 @@ use tiny_skia::{
 };
 
 use crate::{
+    anim::LEVELS,
     layout::{DialogTone, GRID_COLS, ItemKind, Slot, Toggle, TransientAction, TransientGlyph},
     lucide,
     policy::Mode,
-    theme::Palette,
+    theme::{Palette, Style},
     widgets::{self, NowPlayingView, PanelView, WidgetData},
 };
 
@@ -29,6 +30,8 @@ pub enum Action {
     Player(PlayerCmd),
     /// Focus a Hyprland workspace (1 to 10).
     Workspace(u8),
+    /// A key of the island.
+    Island(crate::island::Press),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -100,6 +103,8 @@ pub struct LayoutCtx {
     /// Existing Hyprland workspaces: bit 0 is workspace 1. Zero outside Hyprland.
     pub workspaces: u16,
     pub active_workspace: u8,
+    /// First workspace of the block after a drag; `None` follows the active one.
+    pub workspace_scroll: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -376,6 +381,7 @@ fn item_cells(items: &[ItemKind], slots: &[Slot], base: usize, ctx: &LayoutCtx) 
                 vec![cell]
             }
             ItemKind::Emoji => vec![Cell::key(Glyph::Lucide("smile"), at)],
+            ItemKind::CloseWindow => vec![Cell::key(Glyph::Lucide("x"), at)],
             ItemKind::Controls => vec![Cell::key(Glyph::Lucide("sliders-horizontal"), at)],
             ItemKind::Apps => vec![Cell::key(Glyph::Lucide("layout-grid"), at)],
             ItemKind::Windows => vec![Cell::key(
@@ -415,13 +421,13 @@ fn item_cells(items: &[ItemKind], slots: &[Slot], base: usize, ctx: &LayoutCtx) 
                 if ctx.workspaces == 0 {
                     continue;
                 }
-                const LABELS: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
-                (1..=10u8)
-                    .zip(LABELS)
-                    .filter(|(id, _)| ctx.workspaces & (1 << (id - 1)) != 0)
-                    .map(|(id, label)| Cell {
+                let ids = workspace_ids(ctx.workspaces);
+                ids.iter()
+                    .skip(window_of(ctx, &ids))
+                    .take(WORKSPACE_CELLS)
+                    .map(|&id| Cell {
                         cols: 1,
-                        glyph: Glyph::Text(label),
+                        glyph: Glyph::Text(WORKSPACE_LABELS[usize::from(id - 1)]),
                         action: Action::Workspace(id),
                         on: id == ctx.active_workspace,
                     })
@@ -457,17 +463,53 @@ fn item_cells(items: &[ItemKind], slots: &[Slot], base: usize, ctx: &LayoutCtx) 
     groups
 }
 
-/// Removes the workspace cell farthest from the active one, which always stays.
-fn drop_workspace(groups: &mut [(usize, Vec<Cell>)]) -> bool {
-    let Some((_, cells)) = groups
-        .iter_mut()
-        .find(|(_, cells)| cells.len() > 1 && matches!(cells[0].action, Action::Workspace(_)))
-    else {
-        return false;
-    };
-    let active = cells.iter().position(|cell| cell.on).unwrap_or(0);
-    cells.remove(if active * 2 >= cells.len() { 0 } else { cells.len() - 1 });
-    true
+/// Workspace cells the block shows at once; the others are a drag away.
+const WORKSPACE_CELLS: usize = 4;
+const WORKSPACE_LABELS: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+
+/// Workspaces of `mask`, in order.
+fn workspace_ids(mask: u16) -> Vec<u8> {
+    (1..=10).filter(|id| mask & (1 << (id - 1)) != 0).collect()
+}
+
+/// The first workspace shown, as a position among the existing ones: where the
+/// finger left it, else one before the active one.
+fn workspace_window(count: usize, active: usize, scrolled: Option<usize>) -> usize {
+    scrolled.unwrap_or_else(|| active.saturating_sub(1)).min(count.saturating_sub(WORKSPACE_CELLS))
+}
+
+fn window_of(ctx: &LayoutCtx, ids: &[u8]) -> usize {
+    let active = ids.iter().position(|&id| id == ctx.active_workspace).unwrap_or(0);
+    workspace_window(ids.len(), active, ctx.workspace_scroll.map(usize::from))
+}
+
+/// The workspace cells of a row, as one strip seen through a fixed block.
+pub struct Block {
+    pub ids: Vec<u8>,
+    pub active: u8,
+    /// Position among `ids` of the first cell of the row.
+    pub first: usize,
+    left: u16,
+    right: u16,
+    cell: f32,
+    /// Distance from one cell to the next, in pixels.
+    pub pitch: f32,
+}
+
+impl Block {
+    /// How far the block can scroll, in cells; 0 when all of them show.
+    pub fn max_scroll(&self) -> usize {
+        self.ids.len().saturating_sub(WORKSPACE_CELLS)
+    }
+
+    /// Pixels of the cells `from` to `to` with `scroll` cells gone by on the
+    /// left, cut to the block. `None` when too little shows.
+    fn span(&self, from: f32, to: f32, scroll: f32) -> Option<(u16, u16)> {
+        let at = |cell: f32| f32::from(self.left) + (cell - scroll) * self.pitch;
+        let left = at(from).max(f32::from(self.left)).round();
+        let right = (at(to) + self.cell).min(f32::from(self.right)).round();
+        (right - left >= 8.0).then_some((left as u16, right as u16))
+    }
 }
 
 /// Whether two rows have the same keys in the same places, lit or not.
@@ -538,6 +580,9 @@ pub struct Layout {
     pub buttons: Vec<Button>,
     /// Left and right edge of the area the app zone fills.
     pub zone: (u16, u16),
+    pub workspaces: Option<Block>,
+    /// Keys got narrower than their columns to make everything fit.
+    squeezed: bool,
 }
 
 impl Layout {
@@ -686,6 +731,8 @@ impl Layout {
             return Self {
                 buttons,
                 zone: (0, width),
+                workspaces: None,
+                squeezed: false,
             };
         }
 
@@ -719,6 +766,8 @@ impl Layout {
         Self {
             buttons,
             zone: (0, width),
+            workspaces: None,
+            squeezed: false,
         }
     }
 
@@ -774,32 +823,25 @@ impl Layout {
         let strip_had_workspaces = strip_groups.iter().any(is_workspaces);
         let mut lead_groups: Vec<_> = strip_groups.extract_if(.., |group| is_workspaces(group)).collect();
         lead_groups.extend(zone_groups.extract_if(.., |group| is_workspaces(group)));
-        let (lead, zone_starts, mut strip_first, mut strip_starts, columns) = loop {
-            let lead: u16 = lead_groups.iter().flat_map(|(_, cells)| cells).map(|cell| cell.cols).sum();
-            let zone_starts = item_starts(&zone_groups, app_slots, lead);
-            let zone_end = zone_groups
-                .iter()
-                .zip(&zone_starts)
-                .map(|((_, cells), at)| at + cells.iter().map(|cell| cell.cols).sum::<u16>())
-                .max()
-                .unwrap_or(lead);
-            let strip_cols: u16 = strip_groups.iter().flat_map(|(_, cells)| cells).map(|cell| cell.cols).sum();
-            let strip_first = strip_col.unwrap_or_else(|| GRID_COLS.saturating_sub(strip_cols)).max(zone_end);
-            let strip_starts = item_starts(&strip_groups, strip_slots, strip_first);
-            let strip_end = strip_groups
-                .iter()
-                .zip(&strip_starts)
-                .map(|((_, cells), at)| at + cells.iter().map(|cell| cell.cols).sum::<u16>())
-                .max()
-                .unwrap_or(0);
-            // Workspaces give up cells first; past that, too many items
-            // squeeze the columns instead of overlapping.
-            let columns = GRID_COLS.max(zone_end).max(strip_end);
-            if columns > GRID_COLS && drop_workspace(&mut lead_groups) {
-                continue;
-            }
-            break (lead, zone_starts, strip_first, strip_starts, columns);
-        };
+        let lead: u16 = lead_groups.iter().flat_map(|(_, cells)| cells).map(|cell| cell.cols).sum();
+        let zone_starts = item_starts(&zone_groups, app_slots, lead);
+        let zone_end = zone_groups
+            .iter()
+            .zip(&zone_starts)
+            .map(|((_, cells), at)| at + cells.iter().map(|cell| cell.cols).sum::<u16>())
+            .max()
+            .unwrap_or(lead);
+        let strip_cols: u16 = strip_groups.iter().flat_map(|(_, cells)| cells).map(|cell| cell.cols).sum();
+        let mut strip_first = strip_col.unwrap_or_else(|| GRID_COLS.saturating_sub(strip_cols)).max(zone_end);
+        let mut strip_starts = item_starts(&strip_groups, strip_slots, strip_first);
+        let strip_end = strip_groups
+            .iter()
+            .zip(&strip_starts)
+            .map(|((_, cells), at)| at + cells.iter().map(|cell| cell.cols).sum::<u16>())
+            .max()
+            .unwrap_or(0);
+        // Too many items squeeze the columns instead of overlapping.
+        let columns = GRID_COLS.max(zone_end).max(strip_end);
         // The columns the workspaces left behind stay with the app zone, so the
         // rest of their strip moves to the right edge.
         if strip_had_workspaces {
@@ -835,9 +877,26 @@ impl Layout {
                 }
             }
         }
+        let cells: Vec<_> = buttons.iter().filter(|button| matches!(button.action, Action::Workspace(_))).collect();
+        let workspaces = cells.first().zip(cells.last()).map(|(first, last)| {
+            let ids = workspace_ids(ctx.workspaces);
+            let cell = f32::from(first.right - first.left);
+            let pitch = cells.get(1).map_or(cell + KEY_GAP_F, |next| f32::from(next.left - first.left));
+            Block {
+                active: ctx.active_workspace,
+                first: window_of(ctx, &ids),
+                ids,
+                left: first.left,
+                right: last.right,
+                cell,
+                pitch,
+            }
+        });
         Self {
             buttons,
             zone: (zone_left, zone_limit),
+            workspaces,
+            squeezed: columns > GRID_COLS,
         }
     }
 
@@ -939,6 +998,8 @@ fn hw(label: &'static str, icon: Option<&'static str>, hue: u32) -> Glyph {
 mod prompt;
 pub use prompt::{STATES as TOUCH_ID_STATES, TouchIdLook};
 mod notice;
+mod island;
+pub use island::IslandFrame;
 pub use notice::{NoticeCard, NoticeIcon, NoticeMotion, SCROLL_END_MS, SCROLL_PAUSE_MS};
 
 /// Icons are drawn on a 24 px design grid and centered by their bounds so
@@ -948,6 +1009,17 @@ const ICON_STROKE: f32 = 2.3;
 const KEY_INSET: f32 = 1.0;
 const KEY_RADIUS: f32 = 8.0;
 const KEY_OUTLINE: f32 = 1.5;
+
+/// The level a key shows, as an index into `Canvas::levels`.
+fn level_index(button: &Button) -> Option<usize> {
+    match button.action {
+        Action::Key(Key::VolumeUp | Key::VolumeDown) => Some(0),
+        Action::Key(Key::BrightnessUp | Key::BrightnessDown) => Some(1),
+        Action::Key(Key::IllumUp | Key::IllumDown) => Some(2),
+        _ if matches!(button.glyph, Glyph::Widget(WidgetKind::Battery)) => Some(3),
+        _ => None,
+    }
+}
 
 pub struct Canvas {
     pub width: u16,
@@ -969,6 +1041,15 @@ pub struct Canvas {
     notice_fits: std::collections::HashMap<(String, String), notice::NoticeFit>,
     /// A key held for a long press: its index and how full its bar is (0..1).
     pub hold_progress: Option<(usize, f32)>,
+    /// Fill (0..1) of the volume, brightness, keyboard light and battery keys.
+    pub levels: [Option<f32>; LEVELS],
+    /// The travelling workspace highlight instead of the lit cell, as the
+    /// cells it spans (left edge, right edge) in the block's strip.
+    pub drop: Option<(f32, f32)>,
+    /// Cells of the workspace strip left of the block while it scrolls.
+    pub scroll: Option<f32>,
+    /// Where the level fill of the key being drawn ends, in pixels.
+    cut: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -1050,6 +1131,10 @@ impl Canvas {
             app_icons: std::collections::HashMap::new(),
             notice_fits: std::collections::HashMap::new(),
             hold_progress: None,
+            levels: [None; LEVELS],
+            drop: None,
+            scroll: None,
+            cut: None,
         };
         canvas.clear();
         Ok(canvas)
@@ -1084,6 +1169,66 @@ impl Canvas {
         self.theme.is_some_and(|palette| palette.vivid)
     }
 
+    /// Corner radius of the keys.
+    pub fn radius(&self) -> f32 {
+        self.theme.map_or(KEY_RADIUS, |palette| f32::from(palette.radius))
+    }
+
+    /// Color of the glyphs, as XRGB8888.
+    pub fn glyph_color(&self) -> u32 {
+        u32::from(self.color.0) << 16 | u32::from(self.color.1) << 8 | u32::from(self.color.2)
+    }
+
+    /// Fills a key, up to the level cut in `level` color when it has one.
+    fn key_rect(&mut self, left: f32, right: f32, color: Rgb, level: Rgb) {
+        let bottom = f32::from(self.height) - KEY_INSET;
+        let shape = rounded_rect(left, KEY_INSET, right, bottom, self.radius());
+        let Some(cut) = self.cut.filter(|&cut| cut > left) else {
+            return self.fill(&shape, color);
+        };
+        if cut >= right {
+            return self.fill(&shape, level);
+        }
+        let stop = |at, color: Rgb| GradientStop::new(at, Color::from_rgba8(color.0, color.1, color.2, 255));
+        let mut paint = level.paint();
+        if let Some(shader) = LinearGradient::new(
+            Point::from_xy(cut - 0.5, 0.0),
+            Point::from_xy(cut + 0.5, 0.0),
+            vec![stop(0.0, level), stop(1.0, color)],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            paint.shader = shader;
+        }
+        self.pixmap.fill_path(&shape, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+
+    /// An idle or lit themed key in the theme's style. Returns what its
+    /// content sits on. A `solid` key is filled whatever the style.
+    fn surface(&mut self, palette: Palette, left: f32, right: f32, color: Rgb, solid: bool, accent: Rgb) -> Rgb {
+        let filled = solid || palette.style == Style::Filled;
+        let background = if filled { color } else { BLACK };
+        if filled || self.cut.is_some() {
+            self.key_rect(left, right, background, background.mix(accent, 45));
+        }
+        if palette.style == Style::Outline && !solid {
+            let half = KEY_OUTLINE / 2.0;
+            let bottom = f32::from(self.height) - KEY_INSET - half;
+            let radius = (self.radius() - half).max(0.0);
+            let border = self.themed(palette.key);
+            self.stroke(&rounded_rect(left + half, KEY_INSET + half, right - half, bottom, radius), border, KEY_OUTLINE);
+        }
+        background
+    }
+
+    /// The color a level fills with: the accent, or the icon's own in vivid.
+    fn accent(&self, palette: Palette, name: Option<&str>) -> Rgb {
+        match name.and_then(hue_of).filter(|_| palette.vivid) {
+            Some(hue) => at_level(hue, self.color, self.base),
+            None => self.themed(palette.active),
+        }
+    }
+
     fn level_percent(&self) -> u32 {
         let max = |color: Rgb| u32::from(color.0.max(color.1).max(color.2));
         max(self.color) * 100 / max(self.base).max(1)
@@ -1106,11 +1251,14 @@ impl Canvas {
     /// Like `keys`, plus the strip widgets when `data` is given.
     pub fn keys_with(&mut self, layout: &Layout, active: Option<usize>, data: Option<&WidgetData>) {
         self.pixmap.fill(Color::BLACK);
+        self.workspace_block(layout, active);
         for (index, button) in layout.buttons.iter().enumerate() {
-            if matches!(button.glyph, Glyph::Widget(_) | Glyph::Blank) {
+            if matches!(button.glyph, Glyph::Widget(_) | Glyph::Blank) || matches!(button.action, Action::Workspace(_)) {
                 continue;
             }
+            self.cut = self.level_cut(layout, index);
             self.button(button, active == Some(index));
+            self.cut = None;
         }
         if let Some((index, progress)) = self.hold_progress
             && let Some(button) = layout.buttons.get(index)
@@ -1119,13 +1267,15 @@ impl Canvas {
             let filled = (right - left) * progress.clamp(0.0, 1.0);
             if filled >= 2.0 {
                 let height = f32::from(self.height);
-                self.fill(&rounded_rect(left, 2.0, left + filled, height - 2.0, KEY_RADIUS), self.color.scale(45));
+                self.fill(&rounded_rect(left, 2.0, left + filled, height - 2.0, self.radius()), self.color.scale(45));
             }
         }
         if let Some(data) = data {
-            for button in &layout.buttons {
+            for (index, button) in layout.buttons.iter().enumerate() {
                 if let Glyph::Widget(kind) = button.glyph {
+                    self.cut = self.level_cut(layout, index);
                     self.widget(button, kind, data);
+                    self.cut = None;
                 }
             }
             if let Some(panel) = &data.panel {
@@ -1133,6 +1283,82 @@ impl Canvas {
             }
         }
         self.flush();
+    }
+
+    /// Where the fill of the level key `index` ends. The down and up keys of
+    /// a level make one gauge, from the first to the last.
+    fn level_cut(&self, layout: &Layout, index: usize) -> Option<f32> {
+        let kind = level_index(layout.buttons.get(index)?)?;
+        let fraction = self.levels[kind]?.clamp(0.0, 1.0);
+        let same = |button: &&Button| level_index(button) == Some(kind);
+        let left = layout.buttons[..=index].iter().rev().take_while(same).last()?.left;
+        let right = layout.buttons[index..].iter().take_while(same).last()?.right;
+        Some(f32::from(left) + f32::from(right.saturating_sub(left)) * fraction)
+    }
+
+    /// The workspace cells: the strip seen through the block, the highlight
+    /// travelling over it and a chevron on the sides with more of them.
+    fn workspace_block(&mut self, layout: &Layout, active: Option<usize>) {
+        let Some(block) = &layout.workspaces else {
+            return;
+        };
+        let scroll = self.scroll.unwrap_or(block.first as f32);
+        let pressed = active.and_then(|index| layout.buttons.get(index)).map(|button| button.action);
+        for (index, &id) in block.ids.iter().enumerate() {
+            let Some((left, right)) = block.span(index as f32, index as f32, scroll) else {
+                continue;
+            };
+            let text = Glyph::Text(WORKSPACE_LABELS[usize::from(id - 1)]);
+            // A cell going out of the block loses its number first.
+            let glyph = if right - left < 36 { Glyph::Blank } else { text };
+            let action = Action::Workspace(id);
+            let on = self.drop.is_none() && id == block.active;
+            self.button(&Button { left, right, glyph, action, on }, pressed == Some(action));
+        }
+        let active_at = block.ids.iter().position(|&id| id == block.active);
+        let lit = self.drop.or_else(|| active_at.map(|at| (at as f32, at as f32 + 1.0)));
+        let lit = lit.and_then(|(from, to)| block.span(from, to - 1.0, scroll));
+        let on_lit = |x: f32| lit.is_some_and(|(left, right)| x >= f32::from(left) && x < f32::from(right));
+        let cy = f32::from(self.height) / 2.0;
+        if let (Some((from, to)), Some((left, right))) = (self.drop, lit) {
+            // Thinner the more it stretches.
+            let thin = ((to - from - 1.0) * block.pitch * 0.05).clamp(0.0, 6.0);
+            let (top, bottom) = (KEY_INSET + thin, f32::from(self.height) - KEY_INSET - thin);
+            let shape = rounded_rect(f32::from(left), top, f32::from(right), bottom, self.radius());
+            match self.theme {
+                Some(palette) => self.fill(&shape, self.themed(palette.active)),
+                None => {
+                    self.fill(&shape, self.color.scale(20));
+                    self.stroke(&shape, self.color.scale(34), KEY_OUTLINE);
+                }
+            }
+            for (index, &id) in block.ids.iter().enumerate() {
+                let Some((left, right)) = block.span(index as f32, index as f32, scroll).filter(|(l, r)| r - l >= 36)
+                else {
+                    continue;
+                };
+                let cx = (f32::from(left) + f32::from(right)) / 2.0;
+                let color = match self.theme {
+                    Some(palette) if on_lit(cx) => self.themed(contrast(palette.active)),
+                    _ => self.color,
+                };
+                self.center_text(cx, cy, WORKSPACE_LABELS[usize::from(id - 1)], KEY_FONT_SIZE, color);
+            }
+        }
+        for (name, more, x) in [
+            ("chevron-left", scroll > 0.5, f32::from(block.left) + 10.0),
+            ("chevron-right", scroll < block.max_scroll() as f32 - 0.5, f32::from(block.right) - 10.0),
+        ] {
+            if let Some(shapes) = lucide::shapes(name).filter(|_| more) {
+                let saved = self.color;
+                self.color = match self.theme {
+                    Some(palette) if on_lit(x) => self.themed(contrast(palette.active)),
+                    _ => saved.scale(60),
+                };
+                self.shapes_sized(x, cy, shapes, BLACK, 0.5);
+                self.color = saved;
+            }
+        }
     }
 
     /// Icon and ASCII value centered in the button's span, no outline.
@@ -1155,7 +1381,15 @@ impl Canvas {
         self.widget_key(button.left, button.right, name);
         let cy = f32::from(self.height) / 2.0;
         let size = 22.0;
-        let text_width = self.text_width(&text, size);
+        let max = f32::from(button.right.saturating_sub(button.left)) - 8.0;
+        let mut text_width = self.text_width(&text, size);
+        // Too narrow for both: the icon goes first, then the text is cut.
+        let mut text = text;
+        let icon = icon.filter(|_| text.is_empty() || text_width + 34.0 <= max);
+        if text_width > max {
+            text = self.fit_ascii(&text, size, max, FONT_WEIGHT);
+            text_width = self.text_width(&text, size);
+        }
         let icon_slot = if icon.is_some() { 30.0 } else { 0.0 };
         let gap = if icon.is_some() && !text.is_empty() { 4.0 } else { 0.0 };
         let total = icon_slot + gap + text_width;
@@ -1170,12 +1404,25 @@ impl Canvas {
         self.center_text(left + icon_slot + gap + text_width / 2.0, cy, &text, size, self.color);
     }
 
+    /// The battery saving mark, small in the top right corner of a key.
+    pub fn saving_badge(&mut self, button: &Button) {
+        let Some(shapes) = lucide::shapes("leaf") else { return };
+        let saved = self.color;
+        self.color = Rgb(0x4c, 0xd9, 0x64);
+        self.shapes_sized(f32::from(button.right) - 13.0, 14.0, shapes, BLACK, 0.45);
+        self.color = saved;
+        self.flush();
+    }
+
     /// Widgets sit on a key only in the themes that fill their keys.
     fn widget_key(&mut self, left: u16, right: u16, name: Option<&str>) {
+        let (left, right) = (f32::from(left), f32::from(right));
         if let Some(palette) = self.theme {
             let fill = self.key_fill(palette, name);
-            let bottom = f32::from(self.height) - KEY_INSET;
-            self.fill(&rounded_rect(f32::from(left), KEY_INSET, f32::from(right), bottom, KEY_RADIUS), fill);
+            let accent = self.accent(palette, name);
+            self.surface(palette, left, right, fill, false, accent);
+        } else if self.cut.is_some() {
+            self.key_rect(left, right, BLACK, self.color.scale(24));
         }
     }
 
@@ -1208,7 +1455,12 @@ impl Canvas {
                     }
                     None => color.scale(if down { 40 } else { 16 }),
                 };
-                self.fill(&rounded_rect(l, 6.0, r, height - 6.0, KEY_RADIUS), fill);
+                let shape = rounded_rect(l, 6.0, r, height - 6.0, self.radius());
+                match self.theme.map(|palette| (palette.style, self.themed(palette.key))) {
+                    Some((Style::Flat, _)) if !down => {}
+                    Some((Style::Outline, border)) if !down => self.stroke(&shape, border.scale(dim), KEY_OUTLINE),
+                    _ => self.fill(&shape, fill),
+                }
                 if let Some(shapes) = lucide::shapes(glyph) {
                     let saved = self.color;
                     self.color = color;
@@ -1589,9 +1841,12 @@ impl Canvas {
         let loud = chosen_app || matches!(tone, Some(DialogTone::Accent | DialogTone::Danger));
         let background = if active || loud {
             let fill = if loud { hue.scale(24) } else { self.color.scale(20) };
-            self.fill(&rounded_rect(left, top, right, bottom, KEY_RADIUS), fill);
+            self.key_rect(left, right, fill, fill.mix(self.color, 20));
             fill
         } else {
+            if self.cut.is_some() {
+                self.key_rect(left, right, BLACK, self.color.scale(24));
+            }
             BLACK
         };
         let half = KEY_OUTLINE / 2.0;
@@ -1634,8 +1889,10 @@ impl Canvas {
             background = background.mix(full, 25);
         }
         let (left, right) = (f32::from(button.left), f32::from(button.right));
-        let bottom = f32::from(self.height) - KEY_INSET;
-        self.fill(&rounded_rect(left, KEY_INSET, right, bottom, KEY_RADIUS), background);
+        if tone != Some(DialogTone::Title) {
+            let accent = self.accent(palette, name);
+            background = self.surface(palette, left, right, background, solid.is_some() || pressed, accent);
+        }
         let content = match solid {
             Some(solid) => self.themed(contrast(solid)),
             None if tone == Some(DialogTone::Title) => full.scale(65),
@@ -1701,7 +1958,8 @@ impl Canvas {
         let bottom = f32::from(self.height) - KEY_INSET;
         let cy = f32::from(self.height) / 2.0;
         let hue = at_level(Rgb::from_u32(hue), self.color, self.base);
-        let shape = |inset: f32| rounded_rect(left + inset, top + inset, right - inset, bottom - inset, KEY_RADIUS - inset);
+        let radius = self.radius();
+        let shape = |inset: f32| rounded_rect(left + inset, top + inset, right - inset, bottom - inset, (radius - inset).max(0.0));
         let content = match self.key_style {
             _ if self.theme.is_some() => {
                 let palette = self.theme.unwrap();
@@ -1712,7 +1970,7 @@ impl Canvas {
                 } else {
                     (self.themed(palette.key), self.color)
                 };
-                self.fill(&shape(0.0), background);
+                self.surface(palette, left, right, background, active, background);
                 content
             }
             'B' => {
@@ -2278,6 +2536,51 @@ mod tests {
     }
 
     #[test]
+    fn level_keys_fill_as_one_gauge_and_the_drop_replaces_the_lit_cell() {
+        let mut canvas = Canvas::new(2008, 60, 0x00dce6ff).unwrap();
+        canvas.set_palette(Palette::load("macos"), 0x00dce6ff);
+        let layout = Layout::from_items(&[ItemKind::Brightness], &[], 2008, true, &LayoutCtx::default());
+        let (down, up) = (layout.buttons[0], layout.buttons[1]);
+        let at = |canvas: &Canvas, x: u16| canvas.pixels[5 * 2008 + usize::from(x)];
+        canvas.levels = [None, Some(0.25), None, None];
+        canvas.keys(&layout, None);
+        assert_ne!(at(&canvas, down.left + 12), 0x2c2c2e, "filled");
+        assert_eq!(at(&canvas, down.right - 12), 0x2c2c2e, "a quarter of the pair");
+        assert_eq!(at(&canvas, up.left + 12), 0x2c2c2e);
+        canvas.levels = [None, Some(1.0), None, None];
+        canvas.keys(&layout, None);
+        assert_ne!(at(&canvas, up.right - 12), 0x2c2c2e);
+
+        let ctx = LayoutCtx { workspaces: 0b11, active_workspace: 2, ..LayoutCtx::default() };
+        let cells = Layout::from_items(&[], &[ItemKind::Workspaces], 2008, true, &ctx);
+        let first = cells.buttons[0];
+        canvas.drop = Some((0.0, 1.0));
+        canvas.keys(&cells, None);
+        assert_eq!(at(&canvas, first.left + 12), 0x0a84ff);
+        assert_eq!(at(&canvas, cells.buttons[1].left + 12), 0x2c2c2e);
+    }
+
+    #[test]
+    fn outline_and_flat_keys_have_no_fill_until_lit() {
+        let items = [ItemKind::Brightness];
+        let layout = Layout::from_items(&items, &[], 2008, true, &LayoutCtx::default());
+        let left = usize::from(layout.buttons[0].left);
+        let mut palette = Palette::load("macos").unwrap();
+        let mut canvas = Canvas::new(2008, 60, 0x00dce6ff).unwrap();
+        for (style, border) in [(Style::Outline, 0x2c2c2e), (Style::Flat, 0)] {
+            (palette.style, palette.radius) = (style, 0);
+            canvas.set_palette(Some(palette), 0x00dce6ff);
+            canvas.keys(&layout, None);
+            assert_eq!(canvas.pixels[5 * 2008 + left + 12], 0, "{style:?} inside");
+            // Complete border: the left edge and the top one, or neither.
+            assert_eq!(canvas.pixels[30 * 2008 + left] != 0, border != 0, "{style:?}");
+            assert_eq!(canvas.pixels[2008 + left + 12] != 0, border != 0, "{style:?}");
+            canvas.keys(&layout, Some(0));
+            assert_ne!(canvas.pixels[5 * 2008 + left + 12], 0, "{style:?} pressed");
+        }
+    }
+
+    #[test]
     fn themed_function_keys_match_the_bar_whatever_the_key_style() {
         let layout = Layout::new(Mode::Function, 2008, false);
         let at = |canvas: &Canvas| canvas.pixels[5 * 2008 + usize::from(layout.buttons[3].left) + 12];
@@ -2303,23 +2606,44 @@ mod tests {
     }
 
     #[test]
-    fn workspaces_shrink_to_the_free_columns_keeping_the_active_one() {
-        let items = [ItemKind::Workspaces];
-        let strip = [ItemKind::Volume, ItemKind::Brightness, ItemKind::Clock];
-        let free = GRID_COLS - row_cols(&strip, &[], &LayoutCtx::default());
-        for active in [1, 6, 10] {
-            let ctx = LayoutCtx { workspaces: 0x3ff, active_workspace: active, ..LayoutCtx::default() };
-            let spacers = vec![ItemKind::Spacer; usize::from((free - 4) / 2)];
-            let zone: Vec<_> = spacers.iter().chain(&items).cloned().collect();
-            let layout = Layout::from_items(&zone, &strip, 2008, true, &ctx);
-            let shown: Vec<_> = layout
-                .buttons
-                .iter()
-                .filter(|button| matches!(button.action, Action::Workspace(_)))
-                .collect();
-            assert_eq!(shown.len(), usize::from(free) - spacers.len() * 2);
-            assert!(shown.iter().any(|button| button.action == Action::Workspace(active) && button.on));
-        }
+    fn workspace_block_is_four_cells_that_follow_the_active_one() {
+        assert_eq!(workspace_window(3, 2, None), 0);
+        assert_eq!(workspace_window(10, 0, None), 0);
+        assert_eq!(workspace_window(10, 5, None), 4);
+        assert_eq!(workspace_window(10, 9, None), 6);
+        assert_eq!(workspace_window(10, 0, Some(5)), 5, "dragged away from the active one");
+        assert_eq!(workspace_window(5, 0, Some(9)), 1);
+
+        let zone = [ItemKind::Playback, ItemKind::Controls];
+        let strip = [ItemKind::Volume, ItemKind::Workspaces, ItemKind::Clock];
+        let layout = |mask, active| {
+            let ctx = LayoutCtx { workspaces: mask, active_workspace: active, ..LayoutCtx::default() };
+            Layout::from_items(&zone, &strip, 2008, true, &ctx)
+        };
+        let ids = |layout: &Layout| -> Vec<u8> {
+            let of = |b: &Button| if let Action::Workspace(id) = b.action { Some(id) } else { None };
+            layout.buttons.iter().filter_map(of).collect()
+        };
+        let (four, ten) = (layout(0xf, 1), layout(0x3ff, 7));
+        assert_eq!(ids(&four), [1, 2, 3, 4]);
+        assert_eq!(ids(&ten), [6, 7, 8, 9]);
+        assert_eq!(four.workspaces.as_ref().unwrap().max_scroll(), 0);
+        assert_eq!(ten.workspaces.as_ref().unwrap().max_scroll(), 6);
+        // Nothing else moves between 4 and 10 of them, and nothing is left out.
+        let others = |layout: &Layout| -> Vec<(u16, u16)> {
+            let other = |b: &&Button| !matches!(b.action, Action::Workspace(_));
+            layout.buttons.iter().filter(other).map(|b| (b.left, b.right)).collect()
+        };
+        assert_eq!(others(&four), others(&ten));
+        assert!((0..zone.len()).all(|i| ten.buttons.iter().any(|b| b.action == Action::Item(i)) || i == 0));
+        let mut canvas = Canvas::new(2008, 60, 0x00dce6ff).unwrap();
+        canvas.keys(&ten, None);
+        // Halfway through a cell, the strip stays inside the block.
+        canvas.scroll = Some(2.5);
+        canvas.keys(&ten, None);
+        let block = ten.workspaces.as_ref().unwrap();
+        let row = &canvas.pixels[30 * 2008..31 * 2008];
+        assert!(row[usize::from(block.right)..usize::from(block.right) + 10].iter().all(|&p| p == 0));
     }
 
     #[test]

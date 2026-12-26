@@ -27,7 +27,9 @@ pub fn watch(bus: Bus) -> Result<()> {
 fn publish(proxy: &Proxy<'_>, bus: &Bus) -> Result<()> {
     let percent: f64 = proxy.get_property("Percentage")?;
     let state: u32 = proxy.get_property("State")?;
-    bus.send(Ext::Battery(percent.round().clamp(0.0, 100.0) as u8, state == 1));
+    // UPower: 1 charging, 2 discharging, 3 empty.
+    let percent = percent.round().clamp(0.0, 100.0) as u8;
+    bus.send(Ext::Battery(percent, state == 1, matches!(state, 2 | 3)));
     Ok(())
 }
 

@@ -6,7 +6,12 @@
 //! Hyprland has no Mutter: monitor power is polled, and so is the lock state in
 //! case the `ActiveChanged` signal of the shell's screen saver does not arrive.
 
-use std::{collections::HashMap, thread, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use zbus::blocking::{Connection, MessageIterator};
@@ -17,6 +22,13 @@ use crate::{
     events::{Bus, Ext},
     hypr,
 };
+
+static SAVING: AtomicBool = AtomicBool::new(false);
+
+/// Battery saving: half as many Hyprland wake-ups.
+pub fn set_saving(saving: bool) {
+    SAVING.store(saving, Ordering::Relaxed);
+}
 
 const MUTTER: &str = "org.gnome.Mutter.DisplayConfig";
 const MUTTER_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
@@ -83,7 +95,8 @@ fn locked(connection: &Connection) -> Result<bool> {
     Ok(active)
 }
 
-/// Reports changes of the lock (every 2 s) and of monitor power (every 4 s).
+/// Reports changes of the lock (every 2 s) and of monitor power (every 4 s);
+/// both every 4 s while saving power.
 fn hypr_poll(bus: &Bus) -> Result<()> {
     let connection = Connection::session().context("connect session bus")?;
     let (mut was_locked, mut was_on) = (None, None);
@@ -102,13 +115,14 @@ fn hypr_poll(bus: &Bus) -> Result<()> {
             }
             Err(_) => {}
         }
-        if tick == 0 {
+        let saving = SAVING.load(Ordering::Relaxed);
+        if tick == 0 || saving {
             let on = hypr::monitors_on()?;
             if was_on.replace(on) != Some(on) {
                 bus.send(Ext::ScreenPower(on));
             }
         }
-        thread::sleep(Duration::from_secs(2));
+        thread::sleep(Duration::from_secs(if saving { 4 } else { 2 }));
     }
     Ok(())
 }

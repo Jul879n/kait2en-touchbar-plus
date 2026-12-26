@@ -2,9 +2,7 @@
 import QtQuick
 
 Text {
-    color: Theme.mu
-    font.pixelSize: 12
-    font.weight: Font.Bold
-    font.letterSpacing: 0.8
-    font.capitalization: Font.AllUppercase
+    color: Theme.tx
+    font.pixelSize: 15
+    font.weight: Font.DemiBold
 }

@@ -33,6 +33,34 @@ def detect_language():
 LANG = detect_language()
 
 EN = {
+    "Cerrar ventana (mantener)": "Close window (hold)",
+    "Isla de actividades": "Activity island",
+    "Modo de energía": "Power mode",
+    "Modo": "Mode",
+    "Rendimiento": "Performance",
+    "Moderado": "Balanced",
+    "Ahorro": "Saver",
+    "Automático: rendimiento al cargar, moderado con batería y ahorro si queda poca.": "Automatic: performance while charging, balanced on battery, saver when it runs low.",
+    "Rendimiento: todas las animaciones y monitores.": "Performance: every animation and monitor.",
+    "Moderado: menos animaciones y lecturas; se apaga antes.": "Balanced: fewer animations and readings; turns off sooner.",
+    "Ahorro: sin animaciones ni monitores, barra tenue y apagado en 1 minuto.": "Saver: no animations or monitors, a dim bar that turns off after 1 minute.",
+    "Pasar a ahorro con batería desde (%)": "Switch to saver at battery level (%)",
+    "Muestra en la barra lo que está en curso.": "Shows what is in progress on the bar.",
+    "Apps": "Apps",
+    "Cambios sin guardar": "Unsaved changes",
+    "Sin cambios pendientes": "No pending changes",
+    "Perfiles": "Profiles",
+    "Cada perfil cambia la zona de app cuando su app está enfocada.": "Each profile changes the app zone while its app is focused.",
+    "El perfil predeterminado se usa cuando ningún perfil de app coincide.": "The default profile is used when no app profile matches.",
+    "Editar en la barra": "Edit on the bar",
+    "Editar perfil": "Edit profile",
+    "No se detectaron apps instaladas.": "No installed apps were detected.",
+    "Temas": "Themes",
+    "Íconos": "Icons",
+    "Estilo de color": "Color style",
+    "El tema elegido define los colores de los íconos. Use Clásico para elegirlos.": "The chosen theme sets the icon colors. Use Classic to pick them.",
+    "Gestos y respuesta háptica": "Gestures and haptics",
+    "Con el teclado: Tab elige un ítem, Espacio lo selecciona, Alt+flechas lo mueve, Supr lo quita y Esc lo suelta.": "Keyboard: Tab reaches an item, Space selects it, Alt+arrows move it, Delete removes it and Esc releases it.",
     "Reproducción (anterior, pausa, siguiente)": "Playback (previous, pause, next)",
     "Brillo de pantalla": "Screen brightness",
     "Luz del teclado": "Keyboard light",
@@ -96,11 +124,11 @@ EN = {
     "Aceptar": "OK",
     "Agregar perfil": "Add profile",
     "Agregar": "Add",
-    "Apariencia y gestos": "Appearance and gestures",
     "Atajo (ctrl+shift+t) o comando": "Shortcut (ctrl+shift+t) or command",
     "Atajo de teclado": "Keyboard shortcut",
     "Comando": "Command",
     "Atenuar tras (minutos, 0 = nunca)": "Dim after (minutes, 0 = never)",
+    "Apagar tras (minutos, 0 = nunca)": "Turn off after (minutes, 0 = never)",
     "Avisos": "Alerts",
     "Apps de Cmd+Tab en la barra": "Cmd+Tab apps on the bar",
     "Brillo normal": "Normal brightness",
@@ -145,7 +173,7 @@ EN = {
     "Touch ID": "Touch ID",
     "Estilo": "Look",
     "Estilo de teclas": "Key style",
-    "Las teclas siguen el tema de la barra. Para elegir un estilo, use el tema Clásico en la pestaña Barra.": "Keys follow the bar theme. To pick a style, use the Classic theme on the Bar tab.",
+    "Las teclas siguen el tema de la barra. Para elegir un estilo, use el tema Clásico en Apariencia.": "Keys follow the bar theme. To pick a style, use the Classic theme under Appearance.",
     "Contorno": "Outline",
     "Tintado": "Tinted",
     "Sólido": "Solid",
@@ -268,6 +296,47 @@ EN = {
     "Columna": "Column",
     "Ancho (columnas)": "Width (columns)",
     "Artista - Título": "Artist - Title",
+    "Animaciones": "Animations",
+    "Efectos breves al cambiar o tocar algo en la barra.": "Short effects when something changes or is touched on the bar.",
+    "Editar": "Edit",
+    "Duplicar": "Duplicate",
+    "Renombrar": "Rename",
+    "Eliminar": "Delete",
+    "Nuevo tema": "New theme",
+    "Editar tema": "Edit theme",
+    "Renombrar tema": "Rename theme",
+    "¿Eliminar el tema?": "Delete the theme?",
+    "Se borra el archivo del tema. Si está en uso, la barra pasa a Clásico.": "The theme file is deleted. If in use, the bar switches to Classic.",
+    "Nombre del archivo": "File name",
+    "Plantilla": "Template",
+    "Teclas o borde": "Keys or border",
+    "Texto e íconos": "Text and icons",
+    "Activo": "Active",
+    "Peligro": "Danger",
+    "Radio de las esquinas": "Corner radius",
+    "Relleno": "Filled",
+    "Contorno": "Outline",
+    "Sin teclas": "No keys",
+    "Cerrar": "Close",
+    "Guardar tema": "Save theme",
+    "Tema creado. Guarde y aplique para usarlo.": "Theme created. Save and apply to use it.",
+    "Tema guardado.": "Theme saved.",
+    "Grafito": "Graphite",
+    "Contorno fino": "Thin outline",
+    "Cristal": "Glass",
+    "Píldora": "Pill",
+    "Bloques": "Blocks",
+    "Ámbar": "Amber",
+    "Rojo nocturno": "Night red",
+    "Nórdico": "Nordic",
+    "Drácula": "Dracula",
+    "Cada color debe ser #rrggbb.": "Each color must be #rrggbb.",
+    "El color del texto es muy oscuro para la barra negra.": "The text color is too dark for the black bar.",
+    "El radio debe estar entre 0 y 30.": "The radius must be between 0 and 30.",
+    "Estilo desconocido.": "Unknown style.",
+    "El nombre admite letras sin tilde, números, - _ . y no puede ser un tema incluido.": "The name takes unaccented letters, digits, - _ . and cannot be a built-in theme.",
+    "Ya existe un tema con ese nombre.": "A theme with that name already exists.",
+    "Ese tema no se puede eliminar.": "That theme cannot be deleted.",
     "Se reacomodaron elementos para caber en 24 columnas.": "Items were rearranged to fit in 24 columns.",
     "El elemento pasó a la zona de la app.": "The item moved to the app zone.",
     "El elemento pasó al control strip.": "The item moved to the control strip.",
@@ -316,6 +385,7 @@ TYPE_LABELS = {
     "apps": _("Cambiar de app"),
     "workspaces": _("Escritorios"),
     "spacer": _("Espacio"),
+    "close_window": _("Cerrar ventana (mantener)"),
 }
 KIND_LABELS = {
     "Browser": _("Navegador"),
@@ -527,6 +597,134 @@ def save_state(state):
             temp.unlink(missing_ok=True)
 
 
+# --- themes of the user: themes/<name>.toml, checked like daemon/src/theme.rs --
+
+BUILTIN_THEMES = ("dms", "macos", "vivid", "classic")
+THEME_COLORS = ("key", "fg", "active", "danger")
+THEME_STYLES = ("filled", "outline", "flat")
+# (label, file name, key, fg, active, radius, style); key is the border of "outline".
+THEME_TEMPLATES = [
+    ("Grafito", "grafito", "#1f1f23", "#e8e8ec", "#8ab4f8", 8, "filled"),
+    ("Contorno fino", "contorno-fino", "#4a4f5c", "#d8dce6", "#d8dce6", 8, "outline"),
+    ("Cristal", "cristal", "#1f1f1f", "#ffffff", "#d9d9d9", 12, "filled"),
+    ("Píldora", "pildora", "#24242b", "#f2f2f2", "#ff9f45", 26, "filled"),
+    ("Bloques", "bloques", "#161b16", "#9dff9d", "#9dff9d", 0, "filled"),
+    ("Ámbar", "ambar", "#241600", "#ffb000", "#ffb000", 8, "filled"),
+    ("Rojo nocturno", "rojo-nocturno", "#1e0505", "#ff5a4f", "#c4281c", 8, "filled"),
+    ("Nórdico", "nordico", "#2e3440", "#e5e9f0", "#88c0d0", 8, "filled"),
+    ("Drácula", "dracula", "#343746", "#f8f8f2", "#bd93f9", 8, "filled"),
+    ("Gruvbox", "gruvbox", "#3c3836", "#ebdbb2", "#fabd2f", 6, "filled"),
+    ("Sin teclas", "sin-teclas", "#2c2c2e", "#f5f5f7", "#2c2c2e", 26, "flat"),
+]
+
+
+def theme_templates():
+    return [{"label": _(label), "name": name, "key": key, "fg": fg, "active": active, "danger": "#ff453a",
+             "radius": radius, "style": style} for label, name, key, fg, active, radius, style in THEME_TEMPLATES]
+
+
+def theme_path(name):
+    """File of a theme of the user; None for a path or a built-in name."""
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", name) or name in BUILTIN_THEMES:
+        return None
+    return CONFIG_DIR / "themes" / f"{name}.toml"
+
+
+def check_theme(theme):
+    """Error text for colors, radius or style the daemon would reject, or None."""
+    for color in THEME_COLORS:
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(theme.get(color, ""))):
+            return _("Cada color debe ser #rrggbb.")
+    if max(bytes.fromhex(theme["fg"][1:])) < 64:
+        return _("El color del texto es muy oscuro para la barra negra.")
+    radius = theme.get("radius", 8)
+    if not isinstance(radius, int) or not 0 <= radius <= 30:
+        return _("El radio debe estar entre 0 y 30.")
+    if theme.get("style", "filled") not in THEME_STYLES:
+        return _("Estilo desconocido.")
+    return None
+
+
+def read_themes():
+    """The valid themes of the user as [{name, key, fg, active, danger, radius, style}]."""
+    found = []
+    for path in sorted((CONFIG_DIR / "themes").glob("*.toml")):
+        if theme_path(path.stem) is None:
+            continue
+        try:
+            theme = {"radius": 8, "style": "filled", **tomllib.loads(path.read_text(encoding="utf-8"))}
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            continue
+        if check_theme(theme) is None:
+            found.append({"name": path.stem, **theme})
+    return found
+
+
+def save_theme(name, theme, old=""):
+    """Creates (no `old`), overwrites (`old` is `name`) or renames a theme.
+    Returns an error text or None."""
+    path = theme_path(name)
+    if path is None:
+        return _("El nombre admite letras sin tilde, números, - _ . y no puede ser un tema incluido.")
+    problem = check_theme(theme)
+    if problem:
+        return problem
+    if name != old and path.exists():
+        return _("Ya existe un tema con ese nombre.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {key: theme[key] for key in (*THEME_COLORS, "radius", "style") if key in theme}
+    temp = path.with_name(f"{path.name}.new.{os.getpid()}")
+    temp.write_text(dump_flat(data, "# Touch Bar Plus: tema propio."), encoding="utf-8")
+    os.replace(temp, path)
+    if old and old != name and theme_path(old):
+        theme_path(old).unlink(missing_ok=True)
+    return None
+
+
+def delete_theme(name):
+    path = theme_path(name)
+    if path is None:
+        return _("Ese tema no se puede eliminar.")
+    path.unlink(missing_ok=True)
+    return None
+
+
+def follow_theme(old, new):
+    """When the running configuration uses `old`, points it at `new` and
+    restarts the bar, so the change shows at once. Returns a warning or ""."""
+    config = CONFIG_DIR / "config.toml"
+    if not config.exists():
+        return ""
+    try:
+        body = config.read_text(encoding="utf-8")
+        if tomllib.loads(body).get("theme") != old:
+            return ""
+        if new != old:
+            body = re.sub(r'(?m)^([ \t]*theme[ \t]*=[ \t]*)(["\']).*?\2', lambda m: m[1] + tv(new), body)
+            config.write_text(body, encoding="utf-8")
+        restart = subprocess.run(["systemctl", "--user", "restart", SERVICE], capture_output=True, text=True, timeout=30)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, subprocess.SubprocessError) as error:
+        return str(error)
+    if restart.returncode != 0:
+        return _("Guardado, pero el servicio no se reinició: ") + (restart.stderr or restart.stdout).strip()
+    return ""
+
+
+def theme_action(request):
+    """Save (create, edit, rename, duplicate) or delete, as the app asks."""
+    name, old = request.get("name", ""), request.get("old", "")
+    try:
+        if request["action"] == "delete":
+            error, target = delete_theme(name), "classic"
+            old = name
+        else:
+            error, target = save_theme(name, request["theme"], old), name
+        warning = follow_theme(old, target) if old and not error else ""
+    except (OSError, KeyError, TypeError) as failure:
+        error, warning = str(failure), ""
+    return {"error": error or "", "warning": warning, "themes": read_themes()}
+
+
 def restore_defaults():
     for name in ("config.toml", "layout.toml"):
         (CONFIG_DIR / name).unlink(missing_ok=True)
@@ -611,7 +809,7 @@ def desktop_apps():
 
 def main():
     from PyQt6.QtCore import QByteArray, QObject, QSize, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
-    from PyQt6.QtGui import QColor, QGuiApplication, QImage, QPainter
+    from PyQt6.QtGui import QColor, QGuiApplication, QIcon, QImage, QPainter
     from PyQt6.QtQml import QQmlApplicationEngine
     from PyQt6.QtQuick import QQuickImageProvider
     from PyQt6.QtSvg import QSvgRenderer
@@ -679,7 +877,6 @@ def main():
 
         @staticmethod
         def load(ident, side):
-            from PyQt6.QtGui import QIcon
             name = ""
             data_home = Path(os.environ.get("XDG_DATA_HOME", HOME / ".local/share"))
             dirs = [data_home] + [Path(d) for d in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")]
@@ -732,6 +929,8 @@ def main():
                     "icons": sorted(p.stem for p in directory.glob("*.svg")) if directory else [],
                     "svgIcons": sorted(p.name for p in USER_ICONS.glob("*.svg")),
                     "dms": dms_colors(),
+                    "themes": read_themes(),
+                    "templates": theme_templates(),
                     "kinds": KIND_LABELS,
                     "workspaces": hypr_workspaces(),
                 },
@@ -747,6 +946,10 @@ def main():
                 return save_state(json.loads(body)) or ""
             except Exception as error:
                 return _("No se pudo guardar: ") + str(error)
+
+        @pyqtSlot(str, result=str)
+        def themeAction(self, body):
+            return json.dumps(theme_action(json.loads(body)))
 
         @pyqtSlot(str, result=str)
         def validateKey(self, body):
@@ -831,6 +1034,7 @@ def main():
     app = QGuiApplication(sys.argv)
     app.setApplicationName("Touch Bar Plus")
     app.setDesktopFileName("org.kait2en.TouchbarPlus")
+    app.setWindowIcon(QIcon(str(ROOT / "org.kait2en.TouchbarPlus.svg")))
     engine = QQmlApplicationEngine()
     provider, backend = Lucide(), Backend()
     engine.addImageProvider("lucide", provider)
@@ -845,14 +1049,14 @@ def main():
     window = engine.rootObjects()[0]
     prefix = os.environ.get("TBP_SHOT")
     if prefix:
-        pages = ["barra", "general", "widgets", "teclas", "touchid"]
+        pages = ["barra", "apps", "apariencia", "teclas", "widgets", "general", "touchid"]
 
         def shoot():
             if not pages:
                 app.quit()
                 return
             name = pages.pop(0)
-            window.setProperty("page", ["barra", "general", "widgets", "teclas", "touchid"].index(name))
+            window.setProperty("page", 6 - len(pages))
             QTimer.singleShot(700, lambda: (window.grabWindow().save(f"{prefix}-{name}.png"), shoot()))
 
         QTimer.singleShot(1500, shoot)

@@ -19,6 +19,8 @@ pub struct NoticeCard {
     pub icon: NoticeIcon,
     /// Name of the app that sent it, so a touch can take the user there.
     pub app: String,
+    /// Open and dismiss keys at the right end.
+    pub actions: bool,
 }
 
 /// Where the card is in its timeline, each value 0..1.
@@ -56,6 +58,19 @@ const BODY_SIZE: f32 = 17.0;
 const SLIDE: f32 = 60.0;
 /// Space left at the edges: the card spans the app zone, never the strip.
 const MARGIN: f32 = 8.0;
+/// The open and dismiss keys of a card.
+const KEY: f32 = 84.0;
+
+impl NoticeCard {
+    /// Room its keys take at the right end of the zone.
+    pub fn keys_width(&self) -> f32 {
+        match (self.actions, self.app.is_empty()) {
+            (false, _) => 0.0,
+            (true, true) => KEY + MARGIN,
+            (true, false) => 2.0 * (KEY + MARGIN),
+        }
+    }
+}
 
 fn ease_out_back(t: f32) -> f32 {
     let (c1, c3) = (1.2_f32, 2.2_f32);
@@ -104,6 +119,8 @@ impl Canvas {
         let slide = (1.0 - ease_out_back(motion.enter.clamp(0.0, 1.0))) * SLIDE + ease_in(leave) * SLIDE;
         let alpha = (motion.enter.clamp(0.0, 1.0) * (1.0 - leave)).clamp(0.0, 1.0);
         let swap = motion.swap.map_or(1.0, |t| ease_out(t.clamp(0.0, 1.0)));
+        let end = zone_right;
+        let zone_right = zone_right - card.keys_width();
         let fit = self.notice_fit(card, zone_right);
         let left = (MARGIN + slide).max(0.0);
         let clip = (left + BOX + 24.0, zone_right - MARGIN - 12.0);
@@ -114,8 +131,31 @@ impl Canvas {
         }
         self.notice_frame_outline(left, zone_right, alpha);
         self.notice_body(card, &fit, left, zone_right, alpha, motion, swap, clip);
+        self.notice_keys(card, zone_right, end, alpha);
         self.color = full;
         self.flush();
+    }
+
+    /// Open, if the sender is known, and dismiss, at the far right.
+    fn notice_keys(&mut self, card: &NoticeCard, from: f32, end: f32, alpha: f32) {
+        let full = self.color;
+        let height = f32::from(self.height);
+        let icons: &[&str] = match (card.actions, card.app.is_empty()) {
+            (false, _) => &[],
+            (true, true) => &["x"],
+            (true, false) => &["app-window", "x"],
+        };
+        debug_assert!(from <= end);
+        self.color = full.scale((alpha.clamp(0.0, 1.0) * 100.0) as u32);
+        for (index, icon) in icons.iter().enumerate() {
+            let right = end - MARGIN - (icons.len() - 1 - index) as f32 * (KEY + MARGIN);
+            let shade = self.color.scale(22);
+            self.fill(&rounded_rect(right - KEY, 2.0, right, height - 2.0, KEY_RADIUS), shade);
+            if let Some(shapes) = lucide::shapes(icon) {
+                self.shapes_sized(right - KEY / 2.0, height / 2.0, shapes, shade, 1.0);
+            }
+        }
+        self.color = full;
     }
 
     /// The card is one wide key, so it reads as the thing to touch.
@@ -194,7 +234,7 @@ impl Canvas {
 
     /// Cuánto se pasa la línea más larga de `card` del ancho disponible.
     pub fn notice_overflow(&mut self, card: &NoticeCard, zone_right: f32) -> f32 {
-        let fit = self.notice_fit(card, zone_right);
+        let fit = self.notice_fit(card, zone_right - card.keys_width());
         fit.title_over.max(fit.body_over)
     }
 

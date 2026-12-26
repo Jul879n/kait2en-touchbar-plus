@@ -70,8 +70,17 @@ pub struct Config {
     pub touch_id_speed: u32,
     /// Build a row from the app's `.desktop` when layout.toml has no profile for it.
     pub auto_profiles: bool,
-    /// `dms`, `macos`, `vivid` or `classic`.
+    /// `dms`, `macos`, `vivid`, `classic` or a file of `themes/`.
     pub theme: String,
+    /// Short animations when something changes on the lit bar.
+    pub animations: bool,
+    /// The activity zone: song, battery, Claude Code, tasks, microphone...
+    pub island: bool,
+    /// `auto`, `performance`, `balanced` or `saver`. `auto`: performance on the
+    /// charger, balanced on battery, saver at or below `power_save_percent`.
+    pub power_mode: String,
+    /// Battery percent from which `auto` turns to saver, 10..80.
+    pub power_save_percent: u32,
 }
 
 impl Default for Config {
@@ -121,6 +130,10 @@ impl Default for Config {
             touch_id_speed: 100,
             auto_profiles: true,
             theme: "dms".into(),
+            animations: true,
+            island: true,
+            power_mode: "auto".into(),
+            power_save_percent: 30,
         }
     }
 }
@@ -210,8 +223,8 @@ impl Config {
             "icon_color must be mono or full"
         );
         anyhow::ensure!(
-            matches!(self.theme.as_str(), "dms" | "macos" | "vivid" | "classic"),
-            "theme must be dms, macos, vivid or classic"
+            crate::theme::valid_name(&self.theme),
+            "theme must be dms, macos, vivid, classic or the file name of a theme, without a path"
         );
         anyhow::ensure!(
             matches!(self.key_style.as_str(), "A" | "B" | "C" | "D"),
@@ -251,6 +264,14 @@ impl Config {
                 "{name} must be at most 24 ASCII characters"
             );
         }
+        anyhow::ensure!(
+            matches!(self.power_mode.as_str(), "auto" | "performance" | "balanced" | "saver"),
+            "power_mode must be auto, performance, balanced or saver"
+        );
+        anyhow::ensure!(
+            (10..=80).contains(&self.power_save_percent),
+            "power_save_percent must be 10..80"
+        );
         parse_color(&self.key_color)
             .with_context(|| format!("key_color {:?} must be #rrggbb", self.key_color))?;
         self.continuation_window_ms = self.continuation_window_ms.max(1_000);
@@ -287,7 +308,7 @@ impl Config {
     }
 }
 
-fn parse_color(value: &str) -> Option<u32> {
+pub(crate) fn parse_color(value: &str) -> Option<u32> {
     let hex = value.strip_prefix('#')?;
     (hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| u32::from_str_radix(hex, 16).ok())
@@ -382,6 +403,11 @@ mod tests {
         assert_eq!(config.hold_slider_ms, 400);
         assert_eq!(config.notice_hold_ms, 4_500);
         assert_eq!(config.key_style, "A");
+        assert_eq!((config.power_mode.as_str(), config.power_save_percent), ("auto", 30));
+        for bad in ["power_mode = \"on\"", "power_save_percent = 9", "power_save_percent = 81"] {
+            let mut bad: Config = toml::from_str(bad).unwrap();
+            assert!(bad.validate().is_err());
+        }
         let mut bad: Config = toml::from_str("dim_after_ms = 500").unwrap();
         let error = bad.validate().unwrap_err().to_string();
         assert!(error.contains("dim_after_ms must be"), "{error}");

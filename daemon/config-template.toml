@@ -54,6 +54,13 @@ show_track_changes = true
 always_on = true
 # Apagar la barra al bloquear o apagarse la pantalla. Un toque la enciende 2 min.
 screen_lock_dark = true
+# Modo de energía: "auto" (rendimiento al cargar, moderado con batería, ahorro
+# con power_save_percent % o menos), "performance", "balanced" o "saver".
+# balanced: solo líquido y cascada a menos cuadros, lecturas al doble de
+# intervalo, atenúa a los 60 s y apaga a los 3 min. saver: sin animaciones ni
+# monitores, barra tenue, atenúa a los 30 s y apaga a los 60 s.
+power_mode = "auto"
+power_save_percent = 30
 # Atenuar tras este tiempo sin uso (0 = nunca) al nivel dim_brightness.
 dim_after_ms = 60000
 # Apagar la barra tras este tiempo sin uso del equipo (0 = nunca). Tocarla la
@@ -77,8 +84,17 @@ language = "auto"
 # Color de los íconos: mono (color de teclas) o full (un color por ícono y apps a color).
 icon_color = "mono"
 
-# Tema de la barra: dms (colores de DankMaterialShell), macos, vivid o classic.
+# Tema de la barra: dms (colores de DankMaterialShell), macos, vivid, classic o el nombre de un
+# archivo de themes/ sin ".toml" (se crean desde la app).
 theme = "dms"
+
+# Animaciones breves de la barra encendida: líquido, cascada, onda y medidores.
+animations = true
+
+# Island: a zone of the app area that shows what is going on (song, charging
+# and low battery, pomodoro, Claude Code, notices, microphone, copies, heavy
+# load, long tasks). Scripts report their own tasks with `--activity`.
+island = true
 
 # Cambiar la fila sola según la app enfocada. Un perfil de layout.toml manda.
 auto_profiles = true

@@ -27,6 +27,14 @@ pub fn key_level() -> Option<u32> {
     Some((luminance.powf(1.0 / DISPLAY_GAMMA) * 100.0).round() as u32)
 }
 
+/// The LED level the user sees, in percent of its range.
+pub fn percent() -> Option<u32> {
+    let led = led()?;
+    let read = |name: &str| -> Option<u64> { fs::read_to_string(led.join(name)).ok()?.trim().parse().ok() };
+    let max = read("max_brightness").filter(|max| *max > 0)?;
+    Some((read("brightness")? * 100 / max).min(100) as u32)
+}
+
 /// One system bus connection for the main loop's calls, with a short timeout
 /// so a stuck UPower cannot freeze the bar.
 fn system() -> Result<Connection> {

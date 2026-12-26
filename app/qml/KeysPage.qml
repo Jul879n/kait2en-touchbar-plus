@@ -16,10 +16,11 @@ PageColumn {
         ["special", "Especiales"]
     ]
     property string prefix: ""
+    readonly property real cardWidth: Math.min(760, width - 48)
     property string problem: ""
     readonly property string look: app.get(cfg, "key_style", "A")
     // A bar theme also draws these keys: the styles only apply to the classic look.
-    readonly property bool themed: Theme.look(app.get(cfg, "theme", "dms"), app.meta.dms) !== null
+    readonly property bool themed: Theme.look(app.get(cfg, "theme", "dms"), app.meta.dms, app.meta.themes) !== null
 
     // Renders the F and special layers in every style with the settings being edited.
     function refresh() { backend.keysPreview(JSON.stringify(cfg)) }
@@ -45,7 +46,7 @@ PageColumn {
         Text {
             visible: page.themed
             width: parent.width
-            text: app.tt("Las teclas siguen el tema de la barra. Para elegir un estilo, use el tema Clásico en la pestaña Barra.")
+            text: app.tt("Las teclas siguen el tema de la barra. Para elegir un estilo, use el tema Clásico en Apariencia.")
             color: Theme.mu
             font.pixelSize: 13
             wrapMode: Text.WordWrap
@@ -80,13 +81,13 @@ PageColumn {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 8
                     BarPreview {
-                        viewWidth: 300
+                        viewWidth: (page.cardWidth - 280) / 2
                         prefix: page.prefix
                         look: modelData[0]
                         state: "function"
                     }
                     BarPreview {
-                        viewWidth: 300
+                        viewWidth: (page.cardWidth - 280) / 2
                         prefix: page.prefix
                         look: modelData[0]
                         state: "special"

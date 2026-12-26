@@ -10,6 +10,11 @@ use crate::renderer::Shape;
 
 pub static ICONS: &[(&str, &str)] = &[
     ("save", include_str!("../icons/lucide/save.svg")),
+    ("leaf", include_str!("../icons/lucide/leaf.svg")),
+    ("mic", include_str!("../icons/lucide/mic.svg")),
+    ("mic-off", include_str!("../icons/lucide/mic-off.svg")),
+    ("skip-back", include_str!("../icons/lucide/skip-back.svg")),
+    ("skip-forward", include_str!("../icons/lucide/skip-forward.svg")),
     ("undo-2", include_str!("../icons/lucide/undo-2.svg")),
     ("redo-2", include_str!("../icons/lucide/redo-2.svg")),
     ("command", include_str!("../icons/lucide/command.svg")),
@@ -41,6 +46,7 @@ pub static ICONS: &[(&str, &str)] = &[
     ("calendar", include_str!("../icons/lucide/calendar.svg")),
     ("camera", include_str!("../icons/lucide/camera.svg")),
     ("check", include_str!("../icons/lucide/check.svg")),
+    ("chevron-left", include_str!("../icons/lucide/chevron-left.svg")),
     ("chevron-right", include_str!("../icons/lucide/chevron-right.svg")),
     ("clipboard-paste", include_str!("../icons/lucide/clipboard-paste.svg")),
     ("cloud", include_str!("../icons/lucide/cloud.svg")),

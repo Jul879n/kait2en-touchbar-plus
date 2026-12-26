@@ -28,8 +28,10 @@ const ACTION: &str = "org.a11y.atspi.Action";
 const STATE_ACTIVE: u32 = 1;
 /// Walk period without a focus or title change: dialogs inside a window raise neither.
 const BACKUP_POLL: Duration = Duration::from_secs(2);
+const SAVING_POLL: Duration = Duration::from_secs(15);
 /// Terminals animate their title: changes never walk more often than this.
 const MIN_GAP: Duration = Duration::from_secs(1);
+const SAVING_GAP: Duration = Duration::from_secs(3);
 const CALL_TIMEOUT: Duration = Duration::from_millis(300);
 /// How deep below a window an alert may sit, and below an alert its buttons.
 const ALERT_DEPTH: usize = 3;
@@ -57,6 +59,14 @@ pub struct Dialog {
 static WALKER: OnceLock<Thread> = OnceLock::new();
 static POKED: AtomicBool = AtomicBool::new(false);
 
+static SAVING: AtomicBool = AtomicBool::new(false);
+
+/// Battery saving: walks far less often.
+pub fn set_saving(saving: bool) {
+    SAVING.store(saving, Ordering::Relaxed);
+    poke();
+}
+
 /// Asks for a walk now: the focus or the title changed.
 pub fn poke() {
     POKED.store(true, Ordering::Relaxed);
@@ -83,11 +93,16 @@ pub fn watch(bus: Bus, enabled: Arc<AtomicBool>) -> Result<()> {
                     continue;
                 }
                 let since = walked_at.elapsed();
-                if !POKED.load(Ordering::Relaxed) && since < BACKUP_POLL {
-                    thread::park_timeout(BACKUP_POLL - since);
+                let (poll, gap) = if SAVING.load(Ordering::Relaxed) {
+                    (SAVING_POLL, SAVING_GAP)
+                } else {
+                    (BACKUP_POLL, MIN_GAP)
+                };
+                if !POKED.load(Ordering::Relaxed) && since < poll {
+                    thread::park_timeout(poll - since);
                     continue;
                 }
-                thread::sleep(MIN_GAP.saturating_sub(since));
+                thread::sleep(gap.saturating_sub(since));
                 POKED.store(false, Ordering::Relaxed);
                 walked_at = Instant::now();
                 let started = Instant::now();

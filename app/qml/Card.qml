@@ -20,7 +20,7 @@ Rectangle {
         width: parent.width - 36
         Heading {
             visible: c.title !== ""
-            height: visible ? 32 : 0
+            height: visible ? 36 : 0
             text: c.title
             verticalAlignment: Text.AlignVCenter
         }

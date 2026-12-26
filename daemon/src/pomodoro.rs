@@ -78,6 +78,12 @@ impl Pomodoro {
         }
     }
 
+    /// Share of the phase still to go.
+    pub fn left(&self) -> f32 {
+        let phase = if self.phase == Phase::Break { self.break_ms } else { self.work_ms };
+        (self.remaining_ms as f32 / phase.max(1) as f32).min(1.0)
+    }
+
     /// Lucide icon and `MM:SS`.
     pub fn view(&self) -> (&'static str, String) {
         let ms = if self.phase == Phase::Idle {

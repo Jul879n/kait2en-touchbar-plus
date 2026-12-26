@@ -125,6 +125,26 @@ fn recent(mut clients: Vec<Client>) -> Vec<(WindowId, String, String)> {
         .collect()
 }
 
+/// Address and process of every window.
+pub fn window_pids() -> Result<Vec<(WindowId, u32)>> {
+    #[derive(Deserialize)]
+    struct Owned {
+        address: String,
+        pid: i64,
+    }
+    Ok(query::<Vec<Owned>>("j/clients")?
+        .into_iter()
+        .filter_map(|client| {
+            let address = WindowId::from_str_radix(client.address.trim_start_matches("0x"), 16).ok()?;
+            Some((address, u32::try_from(client.pid).ok()?))
+        })
+        .collect())
+}
+
+pub fn close_active_window() -> Result<()> {
+    dispatch("hl.dsp.window.close()")
+}
+
 pub fn windows() -> Result<WindowList> {
     Ok(recent(query("j/clients")?)
         .into_iter()

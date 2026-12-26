@@ -121,6 +121,8 @@ pub enum ItemKind {
     Network,
     NextEvent,
     Pomodoro,
+    /// Closes the focused window once held.
+    CloseWindow,
     Emoji,
     Windows,
     /// Opens a row with the running apps; a touch focuses one.
@@ -522,6 +524,7 @@ fn kind(raw: ItemRaw) -> Result<ItemKind> {
         "next_event" => simple(ItemKind::NextEvent),
         "pomodoro" => simple(ItemKind::Pomodoro),
         "emoji" => simple(ItemKind::Emoji),
+        "close_window" => simple(ItemKind::CloseWindow),
         "windows" => simple(ItemKind::Windows),
         "apps" => simple(ItemKind::Apps),
         "workspaces" => simple(ItemKind::Workspaces),
