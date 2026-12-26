@@ -145,6 +145,7 @@ EN = {
     "Touch ID": "Touch ID",
     "Estilo": "Look",
     "Estilo de teclas": "Key style",
+    "Las teclas siguen el tema de la barra. Para elegir un estilo, use el tema Clásico en la pestaña Barra.": "Keys follow the bar theme. To pick a style, use the Classic theme on the Bar tab.",
     "Contorno": "Outline",
     "Tintado": "Tinted",
     "Sólido": "Solid",

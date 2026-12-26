@@ -1557,7 +1557,7 @@ impl Canvas {
         let bottom = f32::from(self.height) - KEY_INSET;
         let (left, right) = (f32::from(button.left), f32::from(button.right));
         if let Glyph::Hw { label, icon, hue } = button.glyph
-            && self.key_style != 'A'
+            && (self.theme.is_some() || self.key_style != 'A')
         {
             self.hw_key(left, right, label, icon, hue, active || button.on);
             return;
@@ -1694,7 +1694,8 @@ impl Canvas {
         }
     }
 
-    /// Hardware key in one of the color styles (B tinted, C solid, D neon).
+    /// Hardware key with icon and label: filled like the rest of the bar under a
+    /// theme, else in one of the color styles (B tinted, C solid, D neon).
     fn hw_key(&mut self, left: f32, right: f32, label: &str, icon: Option<&str>, hue: u32, active: bool) {
         let top = KEY_INSET;
         let bottom = f32::from(self.height) - KEY_INSET;
@@ -1702,6 +1703,18 @@ impl Canvas {
         let hue = at_level(Rgb::from_u32(hue), self.color, self.base);
         let shape = |inset: f32| rounded_rect(left + inset, top + inset, right - inset, bottom - inset, KEY_RADIUS - inset);
         let content = match self.key_style {
+            _ if self.theme.is_some() => {
+                let palette = self.theme.unwrap();
+                let (background, content) = if active {
+                    (self.themed(palette.active), self.themed(contrast(palette.active)))
+                } else if palette.vivid {
+                    (hue.scale(24), hue)
+                } else {
+                    (self.themed(palette.key), self.color)
+                };
+                self.fill(&shape(0.0), background);
+                content
+            }
             'B' => {
                 self.fill(&shape(0.0), hue.scale(if active { 40 } else { 22 }));
                 self.stroke(&shape(KEY_OUTLINE / 2.0), hue.scale(75), KEY_OUTLINE);
@@ -2262,6 +2275,19 @@ mod tests {
         canvas.set_level(50);
         canvas.keys(&layout, None);
         assert_eq!(at(&canvas, 0), 0x151516);
+    }
+
+    #[test]
+    fn themed_function_keys_match_the_bar_whatever_the_key_style() {
+        let layout = Layout::new(Mode::Function, 2008, false);
+        let at = |canvas: &Canvas| canvas.pixels[5 * 2008 + usize::from(layout.buttons[3].left) + 12];
+        for style in ['A', 'C'] {
+            let mut canvas = Canvas::new(2008, 60, 0x00dce6ff).unwrap();
+            canvas.key_style = style;
+            canvas.set_palette(Palette::load("macos"), 0x00dce6ff);
+            canvas.keys(&layout, None);
+            assert_eq!(at(&canvas), 0x2c2c2e);
+        }
     }
 
     #[test]

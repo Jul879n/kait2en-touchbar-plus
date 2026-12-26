@@ -18,6 +18,8 @@ PageColumn {
     property string prefix: ""
     property string problem: ""
     readonly property string look: app.get(cfg, "key_style", "A")
+    // A bar theme also draws these keys: the styles only apply to the classic look.
+    readonly property bool themed: Theme.look(app.get(cfg, "theme", "dms"), app.meta.dms) !== null
 
     // Renders the F and special layers in every style with the settings being edited.
     function refresh() { backend.keysPreview(JSON.stringify(cfg)) }
@@ -40,8 +42,16 @@ PageColumn {
 
     Card {
         title: app.tt("Estilo de teclas")
+        Text {
+            visible: page.themed
+            width: parent.width
+            text: app.tt("Las teclas siguen el tema de la barra. Para elegir un estilo, use el tema Clásico en la pestaña Barra.")
+            color: Theme.mu
+            font.pixelSize: 13
+            wrapMode: Text.WordWrap
+        }
         Repeater {
-            model: page.looks
+            model: page.themed ? [] : page.looks
             Rectangle {
                 width: parent.width
                 height: 64
