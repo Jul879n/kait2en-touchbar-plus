@@ -588,10 +588,12 @@ pub struct Layout {
 impl Layout {
     /// Width in pixels of Hilda's item, if the layout has one: it picks its frames by that size.
     pub fn hilda_width(&self) -> Option<u16> {
-        self.buttons
-            .iter()
-            .find(|button| matches!(button.glyph, Glyph::Widget(WidgetKind::Hilda)))
-            .map(|button| button.right.saturating_sub(button.left))
+        self.widget_button(WidgetKind::Hilda).map(|button| button.right.saturating_sub(button.left))
+    }
+
+    /// The key a widget is drawn on, if the layout has it.
+    pub fn widget_button(&self, kind: WidgetKind) -> Option<Button> {
+        self.buttons.iter().copied().find(|button| matches!(button.glyph, Glyph::Widget(found) if found == kind))
     }
 
     pub fn new(mode: Mode, width: u16, physical_escape: bool) -> Self {
@@ -1282,6 +1284,18 @@ impl Canvas {
                 self.panel(panel);
             }
         }
+        self.flush();
+    }
+
+    /// Redraws one widget over the frame the canvas holds.
+    pub fn redraw_widget(&mut self, button: &Button, kind: WidgetKind, data: &WidgetData) {
+        let (left, right) = (f32::from(button.left), f32::from(button.right));
+        if let Some(rect) = tiny_skia::Rect::from_ltrb(left, 0.0, right, f32::from(self.height)) {
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color(Color::BLACK);
+            self.pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+        }
+        self.widget(button, kind, data);
         self.flush();
     }
 

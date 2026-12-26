@@ -7,7 +7,7 @@
 
 use std::{
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, Thread},
@@ -28,6 +28,11 @@ const ACTION: &str = "org.a11y.atspi.Action";
 const STATE_ACTIVE: u32 = 1;
 /// Walk period without a focus or title change: dialogs inside a window raise neither.
 const BACKUP_POLL: Duration = Duration::from_secs(2);
+/// Backup walk with nobody at the keyboard or the pointer: a window that
+/// opens by itself takes the focus, which pokes anyway.
+const REST_POLL: Duration = Duration::from_secs(10);
+/// How long after an input the short backup walk goes on.
+const RECENT: Duration = Duration::from_secs(6);
 const SAVING_POLL: Duration = Duration::from_secs(15);
 /// Terminals animate their title: changes never walk more often than this.
 const MIN_GAP: Duration = Duration::from_secs(1);
@@ -58,6 +63,26 @@ pub struct Dialog {
 
 static WALKER: OnceLock<Thread> = OnceLock::new();
 static POKED: AtomicBool = AtomicBool::new(false);
+
+static LAST_INPUT: Mutex<Option<Instant>> = Mutex::new(None);
+static EVENTS: AtomicBool = AtomicBool::new(false);
+/// The walker waits for the long backup.
+static RESTING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_input_events(events: bool) {
+    EVENTS.store(events, Ordering::Relaxed);
+}
+
+/// Keyboard, pointer or touch: what it opens inside a window is seen soon.
+pub fn input() {
+    *LAST_INPUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    if RESTING.load(Ordering::Relaxed)
+        && RESTING.swap(false, Ordering::Relaxed)
+        && let Some(walker) = WALKER.get()
+    {
+        walker.unpark();
+    }
+}
 
 static SAVING: AtomicBool = AtomicBool::new(false);
 
@@ -96,7 +121,11 @@ pub fn watch(bus: Bus, enabled: Arc<AtomicBool>) -> Result<()> {
                 let (poll, gap) = if SAVING.load(Ordering::Relaxed) {
                     (SAVING_POLL, SAVING_GAP)
                 } else {
-                    (BACKUP_POLL, MIN_GAP)
+                    let input = *LAST_INPUT.lock().unwrap_or_else(|e| e.into_inner());
+                    let resting = EVENTS.load(Ordering::Relaxed)
+                        && input.is_none_or(|input| input.elapsed() >= RECENT);
+                    RESTING.store(resting, Ordering::Relaxed);
+                    (if resting { REST_POLL } else { BACKUP_POLL }, MIN_GAP)
                 };
                 if !POKED.load(Ordering::Relaxed) && since < poll {
                     thread::park_timeout(poll - since);

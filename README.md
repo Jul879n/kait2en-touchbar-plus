@@ -27,7 +27,7 @@ Fork del daemon `t2-touchbar` de KaiT2en (`daemon/`), una extensión de GNOME Sh
 Se usa Hyprland cuando existe `HYPRLAND_INSTANCE_SIGNATURE`; si no, el camino de GNOME. En Hyprland:
 
 - Perfiles por app, lista de apps y de ventanas salen del socket de Hyprland, sin la extensión (`install.sh` no la instala).
-- No molestar, Luz nocturna y Cafeína usan `dms ipc`; reloj, clima, batería y monitores del sistema abren los paneles de DMS.
+- No molestar, Luz nocturna y Cafeína se cambian con `dms ipc` y su estado se lee de `~/.local/state/dms/session.json`; reloj, clima, batería y monitores del sistema abren los paneles de DMS.
 - Las sugerencias de escritura siguen siendo solo de GNOME.
 
 ## Escritorios

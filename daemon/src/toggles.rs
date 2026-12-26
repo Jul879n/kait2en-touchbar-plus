@@ -48,8 +48,28 @@ fn dms(target: &str, function: &str) -> Option<String> {
     output("dms", &["ipc", "call", target, function])
 }
 
+/// The state DMS saves on every change. Reading it is free, while each
+/// `dms ipc` call takes some 50 ms of CPU. It omits what is off.
+fn saved_dms(toggle: Toggle) -> Option<bool> {
+    let key = match toggle {
+        Toggle::Dnd => "doNotDisturb",
+        Toggle::NightLight => "nightModeEnabled",
+        Toggle::Caffeine => "idleInhibited",
+        Toggle::Wifi | Toggle::Bluetooth => return None,
+    };
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
+    let session = std::fs::read(state.join("dms/session.json")).ok()?;
+    let session: serde_json::Value = serde_json::from_slice(&session).ok()?;
+    Some(session.as_object()?.get(key).and_then(serde_json::Value::as_bool).unwrap_or(false))
+}
+
 /// Do not disturb, night light and caffeine live in DMS on Hyprland.
 fn read_dms(toggle: Toggle) -> Option<bool> {
+    if let Some(on) = saved_dms(toggle) {
+        return Some(on);
+    }
     let (target, function, on) = match toggle {
         Toggle::Dnd => ("notifications", "getDoNotDisturb", "true"),
         Toggle::NightLight => ("night", "status", "Night mode: enabled"),

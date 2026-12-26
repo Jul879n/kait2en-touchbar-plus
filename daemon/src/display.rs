@@ -44,6 +44,9 @@ pub struct Display {
     buffer: DumbBuffer,
     framebuffer: framebuffer::Handle,
     shift: (i16, i16),
+    /// The frame on the panel, shift included; empty while unknown.
+    shown_frame: Vec<u32>,
+    next_frame: Vec<u32>,
 }
 
 /// Offsets (max. 1 px) walked to spread OLED wear; hit-testing is unaffected.
@@ -183,6 +186,8 @@ fn try_open(path: &Path) -> Result<Display> {
         buffer,
         framebuffer,
         shift: (0, 0),
+        shown_frame: Vec::new(),
+        next_frame: Vec::new(),
     })
 }
 
@@ -222,37 +227,51 @@ impl Display {
             .collect())
     }
 
+    /// Forgets what the panel holds: the next frame is sent whole.
+    pub fn invalidate(&mut self) {
+        self.shown_frame.clear();
+    }
+
+    /// Shows `logical`, or does nothing if the panel already holds it. The frame
+    /// always goes whole: with partial damage the panel stops answering
+    /// (t2bdrm: -110) and each commit then blocks for seconds.
     pub fn present(&mut self, logical: &[u32], width: u16, height: u16) -> Result<()> {
         anyhow::ensure!(
             logical.len() == width as usize * height as usize,
             "bad frame size"
         );
+        let (columns, rows) = (usize::from(width), usize::from(height));
+        let (dx, dy) = self.shift;
+        self.next_frame.clear();
+        if (dx, dy) == (0, 0) {
+            self.next_frame.extend_from_slice(logical);
+        } else {
+            self.next_frame.extend((0..logical.len()).map(|index| {
+                shift_source(index % columns, index / columns, dx, dy, columns, rows).map_or(0, |source| logical[source])
+            }));
+        }
+        if self.next_frame == self.shown_frame {
+            return Ok(());
+        }
         let info = self.card.get_framebuffer(self.framebuffer)?;
         let stride = info.pitch() as usize;
-        let (dx, dy) = self.shift;
-        let mut mapping = self.map()?;
+        let mut mapping = self.card.map_dumb_buffer(&mut self.buffer)?;
         let target = mapping.as_mut();
-        target.fill(0);
 
         // t2bdrm exposes the panel rotated. This is the same transform as
         // tiny-dfr's cairo translate(height, 0) + rotate(90deg).
-        for y in 0..height as usize {
-            for x in 0..width as usize {
-                let Some(source) =
-                    shift_source(x, y, dx, dy, width as usize, height as usize)
-                else {
-                    continue;
-                };
-                let physical_x = height as usize - 1 - y;
-                let physical_y = x;
-                let offset = physical_y * stride + physical_x * 4;
+        for y in 0..rows {
+            for x in 0..columns {
+                let offset = x * stride + (rows - 1 - y) * 4;
                 target[offset..offset + 4]
-                    .copy_from_slice(&logical[source].to_le_bytes());
+                    .copy_from_slice(&self.next_frame[y * columns + x].to_le_bytes());
             }
         }
         drop(mapping);
+        self.shown_frame.clear();
         self.card
             .dirty_framebuffer(self.framebuffer, &[ClipRect::new(0, 0, height, width)])?;
+        std::mem::swap(&mut self.shown_frame, &mut self.next_frame);
         Ok(())
     }
 }

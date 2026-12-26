@@ -34,6 +34,8 @@ const SLEEP_AFTER: f64 = 30.0;
 const FAST_TICK: Duration = Duration::from_millis(33);
 const TICK: Duration = Duration::from_millis(100);
 const SLOW_TICK: Duration = Duration::from_millis(500);
+/// How long the eyes follow the cursor after it stops.
+const FOLLOWING: Duration = Duration::from_secs(4);
 /// How long after the last cursor movement it still counts as looking.
 const LOOKING: Duration = Duration::from_millis(300);
 /// How often the focused monitor is asked again on Hyprland.
@@ -87,6 +89,20 @@ fn unpark() {
     }
 }
 
+/// What the thread waits for while at rest: nothing, the pointer, or any input.
+static WAITING: AtomicU8 = AtomicU8::new(BUSY);
+const BUSY: u8 = 0;
+const FOR_POINTER: u8 = 1;
+const FOR_INPUT: u8 = 2;
+/// Whether `activity` hears of the input: then nothing has to be polled at rest.
+static EVENTS: AtomicBool = AtomicBool::new(false);
+/// Polling goes on this long after an input woke the thread.
+const AWAKE: Duration = Duration::from_secs(1);
+
+pub fn set_input_events(events: bool) {
+    EVENTS.store(events, Ordering::Relaxed);
+}
+
 pub fn set_profile(profile: Profile) {
     PROFILE.store(profile as u8, Ordering::Relaxed);
     unpark();
@@ -126,6 +142,7 @@ pub fn set_layout(width: Option<u32>) {
 
 pub fn touch() {
     TOUCHED.store(true, Ordering::Relaxed);
+    unpark();
 }
 
 pub fn set_lit(lit: bool) {
@@ -134,8 +151,15 @@ pub fn set_lit(lit: bool) {
     }
 }
 
-pub fn activity() {
+/// Keyboard or pointer input: wakes the thread if it rests until one.
+pub fn activity(pointer: bool) {
     *LAST_INPUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    let waiting = WAITING.load(Ordering::Relaxed);
+    if (waiting == FOR_INPUT || (waiting == FOR_POINTER && pointer))
+        && WAITING.swap(BUSY, Ordering::Relaxed) != BUSY
+    {
+        unpark();
+    }
 }
 
 /// Small xorshift generator: the eyes only need a bit of variety, not quality.
@@ -280,6 +304,23 @@ impl Eyes {
         }
     }
 
+    /// How long nothing changes by itself from `now` on; `None` while something
+    /// moves or the pointer is followed. Call it after `next`.
+    fn rest(&self, now: Instant, idle: f64) -> Option<Duration> {
+        let following = self
+            .pointer_moved_at
+            .is_some_and(|moved| now.duration_since(moved) < FOLLOWING);
+        if self.blink_start.is_some() || self.current != self.previous || following {
+            return None;
+        }
+        let next = match self.emotion {
+            Some(_) => self.emotion_until,
+            None => self.blink_at.min(self.gaze_until).min(self.emotion_at),
+        };
+        let asleep_in = Duration::from_secs_f64((SLEEP_AFTER - idle).max(0.0));
+        Some(next.saturating_duration_since(now).min(asleep_in) + Duration::from_millis(1))
+    }
+
     /// The frame to show now; `None` when it did not change.
     fn next(&mut self, now: Instant, idle: f64, pointer: Option<Pointer>, smile: bool) -> Option<&'static str> {
         let mut variant;
@@ -312,7 +353,7 @@ impl Eyes {
                 }
                 let following = self
                     .pointer_moved_at
-                    .is_some_and(|moved| now.duration_since(moved) < Duration::from_secs(4));
+                    .is_some_and(|moved| now.duration_since(moved) < FOLLOWING);
                 match pointer.filter(|_| following) {
                     Some(pointer) => {
                         // Follows the cursor while it moves, and 4 s after.
@@ -467,12 +508,20 @@ fn run(bus: &Bus, sprites: &HashMap<&'static str, (Sprite, Sprite)>) -> Result<(
     };
     let mut eyes = Eyes::new(start);
     let mut shown: Option<(&'static str, bool)> = None;
-    let mut pause = TICK;
+    let mut pause = Some(TICK);
+    let mut awake_until = start;
     loop {
-        thread::sleep(pause);
+        // `None` sleeps until something unparks the thread.
+        match pause {
+            Some(pause) => thread::park_timeout(pause),
+            None => thread::park(),
+        }
+        if WAITING.swap(BUSY, Ordering::Relaxed) == BUSY && pause.is_none_or(|pause| pause > SLOW_TICK) {
+            awake_until = Instant::now() + AWAKE;
+        }
         if !ACTIVE.load(Ordering::Relaxed) || !LIT.load(Ordering::Relaxed) {
             shown = None;
-            pause = TICK;
+            pause = Some(TICK);
             thread::park();
             continue;
         }
@@ -484,7 +533,7 @@ fn run(bus: &Bus, sprites: &HashMap<&'static str, (Sprite, Sprite)>) -> Result<(
                 shown = Some(want);
                 bus.send(Ext::HildaFrame(if want.1 { wide_sprite.clone() } else { narrow.clone() }));
             }
-            pause = TICK;
+            pause = Some(TICK);
             thread::park();
             continue;
         }
@@ -492,9 +541,22 @@ fn run(bus: &Bus, sprites: &HashMap<&'static str, (Sprite, Sprite)>) -> Result<(
         let (idle, pointer) = senses.read(now);
         let smile = TOUCHED.swap(false, Ordering::Relaxed);
         let name = eyes.next(now, idle, pointer, smile);
-        pause = eyes.pause(now, idle);
+        let mut moving = eyes.pause(now, idle);
         if PROFILE.load(Ordering::Relaxed) == Profile::Balanced as u8 {
-            pause = (pause * 3).min(SLOW_TICK);
+            moving = (moving * 3).min(SLOW_TICK);
+        }
+        pause = Some(moving);
+        if EVENTS.load(Ordering::Relaxed) && now >= awake_until {
+            // Asleep only an input, the bar or the layout changes anything.
+            if idle > SLEEP_AFTER && eyes.current == "dormida" {
+                WAITING.store(FOR_INPUT, Ordering::Relaxed);
+                pause = None;
+            } else if idle <= SLEEP_AFTER
+                && let Some(rest) = eyes.rest(now, idle)
+            {
+                WAITING.store(FOR_POINTER, Ordering::Relaxed);
+                pause = Some(rest);
+            }
         }
         let wide = WIDTH.load(Ordering::Relaxed) >= WIDE_FROM;
         let want = (name.unwrap_or(eyes.current), wide);
@@ -592,5 +654,23 @@ mod tests {
         assert_eq!(seen.first(), Some(&"parpadeo-0"));
         assert!(seen.contains(&"parpadeo-2"));
         assert_eq!(seen.last(), Some(&"reposo"));
+    }
+
+    #[test]
+    fn rests_only_while_nothing_moves() {
+        let start = Instant::now();
+        let mut eyes = Eyes::new(start);
+        eyes.next(start, 0.0, None, false);
+        assert_eq!(eyes.rest(start, 0.0), None, "blinking");
+        let later = start + Duration::from_millis(400);
+        for ms in 0..3 {
+            eyes.next(later + Duration::from_millis(ms * 50), 0.0, None, false);
+        }
+        let now = later + Duration::from_millis(100);
+        let rest = eyes.rest(now, 0.0).expect("at rest");
+        assert!(rest > Duration::from_millis(100) && rest <= Duration::from_secs(7), "{rest:?}");
+        assert!(eyes.rest(now, SLEEP_AFTER - 0.2).unwrap() <= Duration::from_millis(201));
+        eyes.next(now, 0.0, Some(pointer(10, 10)), false);
+        assert_eq!(eyes.rest(now, 0.0), None, "following the pointer");
     }
 }

@@ -1637,6 +1637,8 @@ impl Runtime {
             self.learner.wake(now, &self.config);
         }
         self.visible = true;
+        // Whatever the panel holds after being dark, send the whole frame.
+        self.display.invalidate();
         self.dialog_poll.store(true, Ordering::Relaxed);
         atspi::poke();
         self.overlay_shown = false;
@@ -2635,7 +2637,8 @@ impl Runtime {
 
     fn user_activity(&mut self, now: u64, show_esc: bool) -> Result<()> {
         self.touch_dim(now);
-        hilda::activity();
+        hilda::activity(false);
+        atspi::input();
         if !self.config.activity_backlight {
             return Ok(());
         }
@@ -2948,6 +2951,26 @@ impl Runtime {
         Ok(())
     }
 
+    /// Redraws only one widget when the rest of the bar stays as it is, which
+    /// costs far less than a whole frame.
+    fn refresh_widget(&mut self, kind: renderer::WidgetKind) -> Result<()> {
+        let covered = !self.visible
+            || self.state.mode != Mode::Media
+            || self.touch_id != TouchIdState::Idle
+            || self.toast.is_some()
+            || self.level_kind.is_some()
+            || self.overlay_shown
+            || self.slider_shown
+            || self.panel.is_some()
+            || self.layer_fade.is_some()
+            || self.anim.next_ms.is_some();
+        let Some(button) = self.layout.widget_button(kind).filter(|_| !covered) else {
+            return self.refresh_widgets();
+        };
+        self.canvas.redraw_widget(&button, kind, &self.widgets);
+        self.display.present(&self.canvas.pixels, self.canvas.width, self.canvas.height)
+    }
+
     fn has_monitors(&self) -> bool {
         self.items.iter().any(|item| {
             matches!(
@@ -3130,7 +3153,7 @@ impl Runtime {
     fn hilda_frame(&mut self, sprite: hilda::Sprite) -> Result<()> {
         self.widgets.hilda = Some(sprite);
         if self.items.contains(&ItemKind::Hilda) {
-            self.refresh_widgets()?;
+            self.refresh_widget(renderer::WidgetKind::Hilda)?;
         }
         Ok(())
     }
@@ -3164,7 +3187,7 @@ impl Runtime {
         let before = self.widgets.now_playing.clone();
         self.update_now_playing(now);
         if self.widgets.now_playing != before {
-            self.refresh_widgets()?;
+            self.refresh_widget(renderer::WidgetKind::NowPlaying)?;
         }
         Ok(())
     }
@@ -4951,6 +4974,9 @@ fn main() -> Result<()> {
         let plus = &runtime.plus;
         plus.default.iter().chain(&plus.strip).chain(plus.profiles.iter().flat_map(|p| &p.items)).any(|item| *item == kind)
     };
+    // Without the input events both threads keep their own polling.
+    hilda::set_input_events(runtime.config.activity_backlight);
+    atspi::set_input_events(runtime.config.activity_backlight);
     if configured(ItemKind::Hilda) {
         hilda::watch(bus.clone())?;
     }
@@ -5170,6 +5196,7 @@ fn main() -> Result<()> {
                         }
                     }
                     Event::Pointer(pointer) if pointer.device().name() != "T2 Touch Bar" => {
+                        hilda::activity(true);
                         runtime.user_activity(runtime.now_ms(), true)?;
                     }
                     _ => {}
